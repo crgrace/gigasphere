@@ -1,0 +1,363 @@
+# GigaSphere ML-Assisted Bootstrapped Nonlinear OTA Calibration Specification
+
+**Target Process:** TSMC 180nm G RF (`1.8 V` Core / `3.3 V` Thick-Oxide I/O)  
+**Target ADC Architecture:** 16 Channels, 18-Stage 1.5-bit/Stage Pipeline (`NOMINAL_STAGE_GAIN = 1.9`, 14-bit Nominal, up to `100 MS/s`)  
+**Scope:** Algorithm, Off-Chip ML Training Pipeline, Digital & Analog Hardware Requirements, On-Silicon Test OTA & Buffers, SPI Register/Diagnostic Map, and Fallback Modes
+
+---
+
+## 1. Executive Summary & Design Strategy
+
+This specification defines an **experimental, zero-risk on-chip nonlinear calibration architecture** for GigaSphere. It builds on the existing refactored 18-stage digital calibration engine (`src/cal/`), parallel correction pipeline (`src/correction/`), core-writeable register file (`src/config/regfile.sv`), and Mode 0 SPI controller (`src/interface/spi_peripheral.sv`).
+
+### Silicon Experiment Strategy (180nm @ 100 MS/s)
+1. **Low-Risk Analog Target:** Design the front-end MDAC OTAs for **$A_0 \approx 60\text{ dB}$ ($1000\text{ V/V}$)** in TSMC 180nm G RF using a power-efficient single-stage topology without gain boosters or two-stage compensation.
+2. **Adjustable Compression Knob (`VREFD` + `adc_bias`):** Adjust `VREFP` and `VREFN` symmetrically around `VCMO` (via internal reference DACs or `external_reference = 1`) to deliberately drive OTA output cascodes deeper into triode (`2 dB` $\to$ `6 dB` $\to$ `10 dB` $\to$ `14 dB` $\to$ `20 dB` gain compression) and verify INL, SFDR, SNDR, and FoM improvements on the **same silicon die** with nonlinear calibration toggled off vs. on.
+3. **Grace-Hurst-Lewis Bootstrapping + ML Regularization:** Retain the proven alternating **A/B bootstrapping loop**, but replace ill-conditioned multi-swing deterministic nonlinear solving with a **16-entry SPI-programmable Piecewise-Linear (PWL) ML lookup table** trained off-chip on SPICE corners (and re-trainable post-silicon from an on-chip Test OTA).
+
+### System Architecture Overview
+
+```mermaid
+flowchart LR
+    subgraph AN["Analog Channel (x16) and Test Structure"]
+        STG["Stages 0..3 (A0 ~ 60dB, force_cm hook)"]
+        BE["Stages 4..17 (18 stages total, radix 1.9)"]
+        TOTA["On-Silicon Test OTA + 3.3V Test Buffers"]
+        STG --> BE
+    end
+
+    subgraph DIG_CH["Per-Channel Digital Core (x16)"]
+        CL["correction_logic (10ns pipe + 8b parallel NL)"]
+        CE["cal_engine (A/B Bootstrap FSM + 2-swing rho_s)"]
+        DC["data_capture (synced_msb/lsb/adc_cal)"]
+        CL --> DC
+        CE <--> CL
+    end
+
+    subgraph SHARED["Shared Chip Control and ML Inference"]
+        ML["Shared ML Engine (16-entry PWL LUT + Divider + Interp)"]
+        RF["regfile (Config, Weights, LUT, NL Diags)"]
+        SPI["spi_peripheral (Mode 0, posi/piso, 13b addr)"]
+        SPI <--> RF
+        ML <--> RF
+    end
+
+    BE -->|"msb, lsb"| DC
+    CE -->|"force_cm, caldac, stage"| STG
+    CE <-->|"rho_s, c3/c5/c7"| ML
+```
+
+---
+
+## 2. Calibration Algorithm & Mathematical Formulation
+
+### 2.1 Stage Residue Model with OTA Gain Compression
+
+In [adc_1p5b_stage_cal_first.sv](file:///home/lxusers/c/crgrace/verilog/gigasphere/testbench/analog_core/adc_1p5b_stage_cal_first.sv), Stage $s$ forms an ideal closed-loop MDAC residue:
+
+$$v_{\text{od,ideal}} = (G_s + \delta G_s)\,v_{\text{in}} + \frac{G_s + \delta G_s}{2} V_{\text{refd}} (1 - d_s), \qquad d_s \in \{0, 1, 2\}$$
+
+where $G_s = 1.9$, $\delta G_s = \text{cap\_mm}_s$, and $V_{\text{refd}} = V_{\text{refp}} - V_{\text{refn}}$. Under finite, swing-dependent OTA open-loop gain $A(v_{\text{od}})$, the settled residue satisfies the implicit equation:
+
+$$v_{\text{od,ideal}} = v_{\text{od}} \left[ 1 + \frac{G_s}{A(v_{\text{od}})} \right], \qquad A_{\text{quad}}(v_{\text{od}}) = A_0 \left[ 1 - \alpha \left(\frac{v_{\text{od}}}{V_{\text{refd}}}\right)^2 \right]$$
+
+where $\alpha = 1 - 10^{-\text{drop\_dB}/20}$ for quadratic compression. Defining normalized backend output $y_s = v_{\text{od},s}/V_{\text{refd}} \in [-1, +1]$, the ideal linearized residue normalized to the small-signal gain slope $(1 + G_s/A_0)$ is an **odd polynomial** in $y_s$:
+
+$$\hat{y}_{\text{lin},s} = y_s + c_{3,s} y_s^3 + c_{5,s} y_s^5 + c_{7,s} y_s^7$$
+
+Because the stage error scales down exponentially as $G_s^{-s} = 1.9^{-s}$ (Stages `0..3` contribute `~93%` of total OTA distortion), correcting **Stages `0..3`** (or `0..2`) captures virtually all pipeline OTA nonlinearity.
+
+---
+
+### 2.2 Why 2 Swings Make OTA Compression Unambiguously Observable
+
+1. **Single-swing failure:** Existing `PH_W0` and `PH_W2` inject $v_{\text{in}} = v_{\text{th1}}, v_{\text{th2}} \approx \pm V_{\text{refd}}/4$. For both forced-decision pairs (`01` vs. `00` and `01` vs. `10`), all output residues have identical magnitude $|v_{\text{od}}| \approx 0.475 V_{\text{refd}}$. Therefore, linear finite gain ($A_0$), capacitor mismatch ($\delta G_s$), and OTA compression ($\alpha$) all look identical — a pure scale factor on `(w0[s], w2[s])`.
+2. **Symmetric 2-swing `force_cm` observable ($\rho_s$):** Comparing the backend-measured DAC jump at two distinct swing magnitudes isolates the odd-order compression:
+   - **Quarter-scale jump ($v_{\text{in}} = v_{\text{th1}}, v_{\text{th2}} \approx \pm V_{\text{refd}}/4$, already measured in Phase A):**
+     $$J_{\text{qtr},s} = \frac{1}{2}\Big[\big(B_{\text{corr}}(v_{\text{th1}}, 00) - B_{\text{corr}}(v_{\text{th1}}, 01)\big) + \big(B_{\text{corr}}(v_{\text{th2}}, 01) - B_{\text{corr}}(v_{\text{th2}}, 10)\big)\Big]$$
+     All forced residues sit near $|y| \approx 0.475$, experiencing *low* gain compression.
+   - **Zero-input full-swing jump ($v_{\text{in}} = 0$ via `force_cm = 1`):**
+     $$J_{\text{zero},s} = \frac{1}{2}\Big[\big(B_{\text{corr}}(0, 01) - B_{\text{corr}}(0, 10)\big) + \big(B_{\text{corr}}(0, 00) - B_{\text{corr}}(0, 01)\big)\Big]$$
+     Here `force 01` places the OTA near $y \approx 0$, while `force 00` and `force 10` drive it to $y \approx \pm 0.95$ — **staying strictly inside $\pm V_{\text{refd}}$ without clipping thanks to `NOMINAL_STAGE_GAIN = 1.9`**. Averaging `(01 - 10)` and `(00 - 01)` cancels comparator/OTA DC offset and cancels `(w0, w2)` asymmetry.
+   - **Normalized ruler drop ratio:**
+     $$\Delta\rho_s = \frac{J_{\text{qtr},s} - J_{\text{zero},s}}{J_{\text{qtr},s}}$$
+     Linear gain $A_0$, capacitor mismatch $\delta G_s$, and first-order offset **cancel identically** in $\Delta\rho_s$, leaving a direct scalar measurement of OTA gain drop. *(Note: if `cap_mm` exceeds $+10\%$ at `v_in = 0`, `|vod|` can reach $\ge 1.0 V_{\text{refd}}$; optional `v_in = ±Vrefd/8` avoids clipping up to $+30\%$ mismatch at the expense of a slightly smaller signal-to-drop ratio.)*
+
+---
+
+### 2.3 Per-Stage Grace-Hurst-Lewis A/B Bootstrapping Loop
+
+Evaluating `M1_NoBoot` in simulation confirmed that **applying nonlinear coefficients without re-calibrating linear weights `(w0, w2)` causes catastrophic INL degradation** (`2.18 LSB` at `A0=1000, 6 dB` vs. `0.85 LSB` uncalibrated; `22.51 LSB` at `500, 20 dB`). Because Phase A linear calibration at `±Vrefd/4` absorbs the cubic compression term at $y \approx 0.475$, adding $(c_3, c_5, c_7)$ without re-running Phase A creates a large threshold jump at $\pm V_{\text{refd}}/4$.
+
+Alternating **Phase A** and **Phase B** resolves this coupling completely in **4–5 passes per stage**:
+
+```text
+Back-to-front calibration:
+1. Stages s = (cal_stages - 1) down to NL_STAGES (e.g. 6 -> 4):
+     Standard linear calibration (Phase A only) -> w0[s], w2[s].
+
+2. Stages s = (NL_STAGES - 1) down to 0 (e.g. 3 -> 0):
+     Initialize rho[s] = 0, (c3[s], c5[s], c7[s]) = (0, 0, 0)
+     Repeat for p = 0 .. (nl_iters - 1):   [typical nl_iters = 5]
+       a) PHASE A (Linear weights with current NL active):
+            Measure and update w0[s], w2[s] using backend sum B_corr(s..17)
+            (reusing Direct Avg or LMS engine).
+            Also compute local scale_{s+1} = w2[s+1] - w0[s+1].
+       b) PHASE B (2-swing NL ruler discrepancy & ML LUT update):
+            Measure J_qtr,s (at caldac=0/1) and J_zero,s (at force_cm=1).
+            Compute normalized discrepancy: d_rho = (J_qtr,s - J_zero,s) / J_qtr,s
+            Update state: rho[s] = clamp(rho[s] + mu_nl * d_rho, 0, RHO_MAX)
+            Query shared 16-entry PWL ML LUT: (c3[s], c5[s], c7[s]) = PWL_LUT(rho[s])
+     c) Final PHASE A alignment pass for stage s so w0[s], w2[s] match final (c3,c5,c7).
+
+3. Gain (PH_GAIN) and Offset (PH_OFFSET) calibration with Stage 0 linearized.
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> LIN_BACKEND: "cal_stages-1 down to NL_STAGES"
+    LIN_BACKEND --> INIT_STG_NL: "Enter Stage s in 3..0"
+    INIT_STG_NL --> PHASE_A: "p = 0, rho_s = 0"
+    PHASE_A --> PHASE_B: "w0[s], w2[s] updated with c3/c5/c7"
+    PHASE_B --> LUT_UPD: "Measure J_qtr, J_zero via force_cm"
+    LUT_UPD --> PHASE_A: "p < nl_iters - 1"
+    LUT_UPD --> FINAL_A: "p == nl_iters - 1"
+    FINAL_A --> INIT_STG_NL: "Next stage s - 1"
+    FINAL_A --> GAIN_OFFSET: "s == 0 complete"
+    GAIN_OFFSET --> [*]: "DONE"
+```
+
+#### Key Algorithm Parameters & Cycle Budget at `100 MS/s`
+- **Damping factor ($\mu_{\text{NL}}$):** Default `0.875` (`7/8`, implemented via `d_rho - (d_rho >>> 3)` with zero multiplier), programmable via SPI `CAL_6[3:0]` (`0.5` to `1.0`).
+- **Two Topology Modes (`nl_shared_mode`):**
+  - *Per-Stage (`nl_shared_mode = 0`, recommended):* Calibrates Stages `3, 2, 1, 0` independently. Essential if backend stages are power-scaled or suffer random `±25%` OTA mismatch.
+  - *Shared Stage-0 (`nl_shared_mode = 1`):* Measures $\rho_0$ only on Stage 0 and copies `(c3, c5, c7)` across Stages `0..3` while re-calibrating `w0/w2` back-to-front in Phase A (`5–6` outer passes).
+- **Calibration Duration at `100 MS/s` (`10 ns` cycle):**
+  - With `meas_cycles = 4` (`16` averages per forced measurement), `latency = 32` cycles:
+  - One Phase A + Phase B pass on one stage (`8` forced averages) takes `~400` cycles (`4 µs`).
+  - `5` passes × `4` NL stages + `3` linear stages + gain/offset takes **`~12,000` cycles $\approx 120\,\mu\text{s}$** per channel — negligible foreground startup overhead.
+
+---
+
+### 2.4 Comparison vs. Grace, Hurst & Lewis (JSSC 2005)
+
+| Aspect | Grace, Hurst & Lewis (JSSC 2005) | GigaSphere ML-Bootstrapped NL Cal |
+| :--- | :--- | :--- |
+| **Core Loop** | Alternating **A/B LMS bootstrapping** (bit weights $A$ vs. NL parameter $B$) | Same **A/B bootstrapping** loop (`Phase A` `w0/w2` vs. `Phase B` $\rho_s$) |
+| **Target Compression** | Gentle (`0.25 µm`, `2.5 V`, 12-bit); well-modeled by single `c3 * y^3` | Severe (`180nm`/`65nm`, high swing, 14-bit, `6–20 dB` drop); requires `(c3, c5, c7)` |
+| **Parameter Estimation** | Deterministic on-chip inversion (`1` parameter per NL measurement) | **ML-regularized manifold LUT**: maps `1` clean 2-swing drop $\rho_s$ to `(c3, c5, c7)` |
+| **Why Needed** | Single cubic fails above `~6–10 dB` drop (`3.56 LSB` at `20 dB`) | 3-swing deterministic solver blows up on backend noise (`0.99 LSB` at `0 dB`, `19.96 LSB` under mismatch); ML LUT stays rock solid |
+
+---
+
+## 3. Role of Machine Learning & Off-Chip Training Pipeline
+
+### 3.1 Why ML Is Essential Here
+Attempting to measure $y^3$ and $y^5$ independently on-chip (`M3b_3Sw`) fails because $\{y^3, y^5, y^7\}$ are **strongly collinear** on $[-0.95, +0.95]$. Small quantization or thermal errors in two nearby swings get multiplied by a `~30×` inverse Jacobian condition number.
+
+ML solves this by recognizing that real CMOS OTA gain compression across PVT does not occupy arbitrary 3D $(c_3, c_5, c_7)$ space — it lies near a **smooth 1D physics manifold parameterized by compression severity**. An off-chip ML regressor learns the exact joint mapping $\rho \mapsto (c_3, c_5, c_7)$ over all SPICE corners so on-chip calibration only has to track a **single scalar $\rho_s$** (never inverting an ill-conditioned matrix on silicon).
+
+### 3.2 Off-Chip Training Data Generation (SPICE & Post-Silicon)
+
+#### A. Pre-Tapeout SPICE Training Suite (TSMC 180nm G RF)
+Run parametric Spectre/HSPICE sweeps of the actual extracted **Stage-0 MDAC cell** (OTA + switches + sampling/feedback caps):
+1. **Corner Grid (~150–300 corners):**
+   - Process: `TT`, `FF`, `SS`, `SF`, `FS`, plus Monte Carlo local mismatch samples (`±3σ`).
+   - Supply & Temp: `VDD ∈ {1.62, 1.80, 1.98} V`, `T ∈ {-40, +25, +85, +125} °C`.
+   - Design Knobs: `VREFD` across full planned bench range (`1.0 V` nominal up to `1.5–1.6 V` elevated swing) and `adc_bias` settings (`3'd0..3'd7`).
+2. **Two Complementary Stimulus Types per Corner:**
+   - **Quasi-static DC MDAC sweep:** Sweep `vid_in` across `45` points in `[-0.90*VREFD/G, +0.90*VREFD/G]` and record settled `vod_dc`.
+   - **Transient `100 MS/s` (`5 ns` hold phase) MDAC sweep (critical for high speed):** Clock the switched-cap MDAC at `100 MHz`, sample `vod(t = 5 ns)` at the end of $\phi_2$ across the same 45 input levels so dynamic **slewing + incomplete settling nonlinearity** is automatically absorbed into the effective inverse curve.
+3. **2-Swing Virtual Calibration Point Extraction:** For each corner, simulate the exact 2 calibration phases in transient SPICE (`force_cal` `01/00` at `±VREFD/4` vs. `force_cm=1` at `0 V`) to compute the corner's true observable drop ratio $\rho_{\text{SPICE}}$.
+
+#### B. Optimal Coefficient Fitting & PWL Distillation
+For each corner $m$:
+1. Normalize settled output $y_k = v_{\text{od},k}/V_{\text{refd}}$ and ideal linearized target $y_{\text{ideal},k} = G_{\text{small-sig}} v_{\text{in},k}/V_{\text{refd}}$ (`error_k = y_ideal_k - y_k`).
+2. Solve **Non-Negative Least Squares (NNLS)** (`c3 >= 0, c5 >= 0, c7 >= 0`) minimizing $\sum_k \big(c_3 y_k^3 + c_5 y_k^5 + c_7 y_k^7 - \text{error}_k\big)^2$ over $y_k \in [-0.90, +0.90]$.
+3. Fit a **16-knot PWL lookup table** (`knots[0..15]`, quadratic spacing $\rho_i = \rho_{\max}(i/15)^{1.6}$ with knot `0` pinned to `(0, 0, 0)`): each knot `i = 1..15` computes a Gaussian-kernel weighted regression over $(\rho_{\text{SPICE}}, c_3, c_5, c_7)$ corners.
+4. Quantize `knots` and `(c3, c5, c7)` to **12-bit unsigned fixed-point** (`Q0.16` or scaled `[0, 0.064)`) and embed as `regfile.sv` reset defaults (`64` 12-bit words = `96`–`128` bytes SPI-accessible).
+5. **Post-Silicon Retraining:** After tapeout, measure real silicon OTA curves from the on-chip Test OTA (Section 5) and ADC raw decisions (`ADC_1[7:6]`), re-run steps 2–4 in Python in < 1 second, and overwrite the 16-entry LUT over SPI.
+
+### 3.3 Quantitative Verification Summary ([ota_nl_pwl_ml_exp.py](file:///home/lxusers/c/crgrace/.gemini/antigravity/brain/a0690c48-d388-4207-90b8-8cafab37434d/scratch/ota_nl_pwl_ml_exp.py))
+
+| Metric / Sweep Condition | `M0_Lin` (Baseline) | `M4b_PWL_PerStg` `(c3, c5)` | `M4c_HW_Par8b` (12b LUT + 8b Parallel) | `M4d_PWL3_PerStg` `(c3, c5, c7)` |
+| :--- | :---: | :---: | :---: | :---: |
+| **`< 0.5 LSB` max drop (`5/5`, $A_0=500/750/1000/1500/2000$)** | `0 / 0 / 2 / 4 / 4 dB` | `6 / 10 / 10 / 10 / 10 dB` | `6 / 10 / 10 / 10 / 10 dB` | **`4 / 14 / 14 / 14 / 14 dB`** |
+| **`< 1.0 LSB` max drop (`5/5`, $A_0=500/750/1000/1500/2000$)** | `2 / 4 / 6 / 10 / 14 dB` | `10 / 10 / 14 / 14 / 14 dB` | `10 / 14 / 14 / 14 / 14 dB` | **`20 / 20 / 14 / 20 / 20 dB`** |
+| **INL @ `A0=1000, Drop=14 dB` (Mean / Worst LSB)** | 1.54 / 1.71 | 0.62 / 0.89 | 0.64 / 0.93 | **0.27 / 0.41** |
+| **INL @ `A0=750, Drop=20 dB` (Mean / Worst LSB)** | 2.44 / 2.75 | 1.38 / 1.81 | 1.45 / 1.81 | **0.63 / 0.94** |
+| **Stress: Random `±25% A0, ±3 dB` @ `(1000, 14 dB)`** | 1.43 / 1.95 | 0.58 / 1.11 | 0.57 / 1.21 | **0.28 / 0.49** |
+| **Stress: `0.5×` Backend Scaled (`A0_0=1000, 1..=500, 14 dB`)** | 1.46 / 1.62 | 0.75 / 0.86 | 0.74 / 0.95 | **0.49 / 0.56** |
+| **OOD Shape (`quartic` $1-\alpha y^4$ @ `A0=1000, 10 dB`)** | 0.63 / 0.70 | 0.63 / 0.77 | — | **0.51 / 0.65** |
+
+---
+
+## 4. Hardware Implementation Architecture (TSMC 180nm G RF @ 100 MS/s)
+
+### 4.1 Timing Adjustment for Existing `correction_logic.sv` at `100 MS/s`
+In current [correction_logic.sv](file:///home/lxusers/c/crgrace/verilog/gigasphere/src/correction/correction_logic.sv#L51), even/odd `correction_cell`s alternate on `clk2` and `clk1` (half-cycle = `5 ns` at `100 MS/s`). While trivial in 65nm, a 24-bit carry-propagate add in a `5 ns` half-cycle is tight in TSMC 180nm worst-case slow corner (`1.62 V, 125 °C`). For `100 MS/s` 180nm synthesis:
+- Retime all stage decisions onto a single `clk` domain right out of `decision_sync` and clock the `correction_cell` pipeline on `posedge clk` (**full `10 ns` per stage**, or pair 2 stages per `10 ns` cycle to cut FF count).
+
+### 4.2 Pipelined Parallel Nonlinear Correction Block (Per Channel, Sample Rate)
+Because nonlinear terms are $< 0.1\%$ of full scale, `M4c_HW_Par8b` proved that computing $\Delta_0 \dots \Delta_3$ **in parallel from the linear partial sums** matches recursive evaluation within `~0.02 LSB`:
+
+1. **Stage-Weight Tap Delay Line:** Delay `w(0, d_0) .. w(3, d_3)` (already known from `msb/lsb`) using a small 2-bit shift register per stage (`~80 FFs/ch`) to align with `sum_in[18]`.
+2. **3-Stage `100 MHz` Pipeline at Output of `correction_logic`:**
+   - **Pipe 1 (`< 4 ns` in 180nm SS):** Compute partial backend sums `B_0 = S_tot - w_0`, ..., `B_3 = B_2 - w_3`, normalize `B_s` by `scale_{s+1} = w2[s+1] - w0[s+1]` using a precomputed `8`-bit reciprocal `inv_scale_{s+1}` stored at calibration time (`B_s[top 10] * inv_scale`), and extract **signed 8-bit `y_s`** (`sign + 7-bit magnitude`).
+   - **Pipe 2 (`< 5 ns` in 180nm SS):** Look up `(|y|^3, |y|^5, |y|^7)` in a **64-entry × 24-bit combinational ROM** (7-bit signed magnitude mapped to 64 unsigned addresses) and multiply by `c3[s], c5[s], c7[s]` using tiny **`8×10`-bit** multipliers + apply `sign(y_s)` + scale back by `scale_{s+1}` top bits.
+   - **Pipe 3 (`< 3 ns` in 180nm SS):** Sum `S_tot + (nl_corr_en ? (Δ0 + Δ1 + Δ2 + Δ3) : 0)` and feed `overflow_monitor`.
+
+*Why ROM + Multiplier beats Per-Stage Latch LUTs in 180nm:* Storing per-stage pre-computed 32×10-bit correction tables in latches would require `1,280 latches/ch` **plus four 32:1 10-bit read muxes** (`~2.5k–3k GE/ch`), clock-gating cells, and non-standard latch STA/scan logic. Storing only the coefficients (`3 × 12 bits × 4 stages = 144 FFs/ch`) + combinational ROM + small `8×10` multipliers uses **fewer total gates, less area, cleaner `100 MHz` pipelining, and 100% standard scan DFT**.
+
+### 4.3 Shared Calibration-Time ML Inference Engine (`1×` Chip-Wide)
+- Round-robin arbiter services `cal_unit[0..15]` Phase B requests one channel at a time (takes `< 20` cycles per request; zero contention across 16 channels).
+- Contains:
+  - 16-cycle serial integer divider: computes `d_rho = (J_qtr - J_zero) / J_qtr` in `16`-bit fixed point (`~180 GE`).
+  - PWL Knot Search + Linear Interpolator: scans `rho_knot[0..15]`, computes fraction `t = (rho - knot[i]) / (knot[i+1] - knot[i])`, and interpolates `c3, c5, c7` (`~650 GE`).
+  - Writes calibrated `(c3[s], c5[s], c7[s], rho[s])` into `regfile` in a single cycle.
+
+### 4.4 Estimated TSMC 180nm G RF Resource Budget (`16` Channels @ `100 MS/s`, `1.8 V`)
+
+*(Engineering estimates assuming ~10–14 µm²/GE routed standard-cell density in TSMC 180nm; replace with actual Design Compiler synthesis metrics during implementation.)*
+
+| Block | Scope | Est. Logic + FFs | Est. Routed Area | Est. Power (`100 MHz, 1.8 V`) |
+| :--- | :---: | :---: | :---: | :---: |
+| Shared ML PWL LUT (16×64b reg + divider + interp) | `1×` Chip | `~900 GE + ~1,024 FFs` | `~0.08 mm²` | `< 0.2 mW` (cal only) |
+| Per-channel `cal_engine` Phase B FSM & accumulator reuse | `16×` Ch | `~450 GE + ~40 FFs / ch` | `~0.14 mm²` total | `< 0.1 mW` (cal only) |
+| Sample-rate 3-pipe parallel NL addon (Stages `0..3`) | `16×` Ch | `~2.4k GE + ~240 FFs / ch` | `~0.55 mm²` total | `~1.5–2.2 mW / ch` |
+| **Sample-rate 3-pipe NL addon (Stages `0..2` option)** | **`16×` Ch** | **`~1.8k GE + ~190 FFs / ch`** | **`~0.42 mm²` total** | **`~1.1–1.7 mW / ch`** |
+| **Total 16-Channel Digital NL Overhead (`0..3` / `0..2`)** | **Chip** | **~50k–62k GE eq.** | **`~0.64–0.77 mm²`** | **~18–35 mW chip** |
+
+### 4.5 Required Analog Modifications (`adc_1p5b_stage_cal*`)
+1. **CM-Shorting Switch during Calibration (`Stages 0..3`):** Allow `force_cm` (`adc_force_cm[ch]`) to short the MDAC differential sampling input to `0 V` (`VCM`) even when `adc_calibrate_stage[s] == 1` (currently `adc_1p5b_stage_cal_first.sv` uses `caldac_ctrl` exclusively when `calibrate_stage == 1` and `adc_1p5b_stage_cal.sv` has no `force_cm` pin).
+2. **Switch & Comparator Headroom for Elevated `VREFD`:** Size Stage-0 bootstrapped sampling switches and sub-ADC preamps/comparators cleanly up to `max(VREFD)` (`~1.5–1.6 V` diff on `1.8 V` supply) so switch $R_{\text{on}}$ distortion does not mask OTA compression during the bench sweep.
+3. **Symmetric Reference Stepping:** Keep `VCMO = (VREFP + VREFN)/2` fixed (`~0.90 V`) as `VREFD` increases, preventing even-order ($y^2$) compression asymmetry.
+
+---
+
+## 5. On-Silicon Test OTA & Analog Test Buffer Specification
+
+### 5.1 On-Silicon Test OTA Structure
+Include **one standalone copy of the Stage-0 MDAC OTA** near the pad ring / corner with dedicated test control:
+- **Layout & Matching:** Exact identical transistor sizing, finger multiplicity, orientation, poly/OD dummies, and local guard-rings as Stage-0 MDAC OTA. Connected to the same `adc_bias` current mirror (`ibias_50u`) with an optional external current-override pad.
+- **Pins Brought Out Through Multiplexed Analog Test Bus / Dedicated Pads:**
+  - Differential summing nodes / OTA inputs: `tota_inp`, `tota_inn` (**never exposed directly to ESD pads without high-impedance on-chip switches / ultra-low-C buffer!**)
+  - Differential outputs: `tota_outp`, `tota_outn`
+  - Power-down control: `test_ota_pd` (SPI `MONITOR` register bit)
+- **Why Closed-Loop Test Topology (Never Open-Loop DC):**
+  At $A_0 = 1000\text{–}2000$ ($60\text{–}66\text{ dB}$), an unstabilized open-loop input offset of just `2 mV` saturates the output completely (`2 mV * 1000 = 2.0 V`). Instead, wrap the Test OTA in a **precision external resistive/switched feedback loop** ($\beta \approx 0.5$, e.g., $R_{\text{in}} = 10\text{ k}\Omega, R_f = 20\text{ k}\Omega$ off-chip, or switched-cap replica MDAC) so the DC operating point is stabilized across `v_od ∈ [-VREFD, +VREFD]`.
+
+```mermaid
+flowchart LR
+    EXT_DC["Bench Swept DC + Small AC Tone"] --> RES_IN["Precision External Rin, Rf Network"]
+    RES_IN --> VGD["Test OTA Virtual Ground (tota_inp, tota_inn)"]
+    VGD --> OTA["On-Chip Stage-0 Replica Test OTA"]
+    OTA -->|"tota_outp, tota_outn"| BUF_OUT["3.3V Main Output Buffer (HD3 < -85dBc)"]
+    VGD -->|"direct tap (<25fF)"| BUF_VG["3.3V Virtual-Ground Sense Buffer"]
+    BUF_OUT --> PAD_O["Bench Diff Scope / Spectrum Analyzer / Lock-In"]
+    BUF_VG --> PAD_V["Bench Lock-In / 24b Aux ADC"]
+    OTA -->|"Rf feedback"| RES_IN
+```
+
+### 5.2 Characterization Modes on the Bench
+1. **Mode T1 — Quasi-Static $A_{\text{diff}}(v_{\text{od}})$ Sweep (Lock-In / Coherent FFT):**
+   - Apply a slow stepped DC voltage (`±0.9 V`) to sweep the OTA output `v_od` across `[-VREFD, +VREFD]`, superimposed with a small low-frequency tone (`e.g. 5–20 mVpp` at `10 kHz`).
+   - Measure **both** the main output AC amplitude `v_od,ac` (via Output Buffer) **and** the virtual-ground AC error `v_id,ac` (via Virtual-Ground Sense Buffer).
+   - Direct gain at every bias point:
+     $$A(v_{\text{od}}) = -\frac{v_{\text{od,ac}}}{v_{\text{id,ac}}}$$
+     Completely immune to DC input offset, $1/f$ noise, and resistor ratio mismatch!
+2. **Mode T2 — Closed-Loop Large-Signal Harmonic / Settling Test:**
+   - Apply a pure low-distortion sine (`1–10 MHz` through external passive bandpass filter) at variable amplitude and measure output `HD3 / HD5` vs. swing via the Output Buffer (comparing directly against the ML-predicted `(c3, c5)` polynomial).
+
+### 5.3 Detailed On-Chip Analog Test Buffer Specifications (`3.3 V` Thick-Oxide I/O)
+
+Because the core OTA runs on **`1.8 V`** (`VREFD` up to `1.5–1.6 V` differential around `VCMO = 0.9 V`, i.e., `0.15 V` to `1.65 V` per pin), building the test buffers in **TSMC 180nm G RF `3.3 V` thick-oxide I/O devices** (`VDD33 = 3.3 V`) places the entire `1.8 V` core swing inside the buffer's most linear mid-rail sweet spot (`> 0.75 V` headroom above/below rails, **zero** buffer cascode compression!). Level-shifting `VCMO` (e.g., via PMOS source follower into `3.3 V` stage centered around `~1.65 V`) keeps gate-source overdrives constant.
+
+| Specification Parameter | **Main Output Buffer (`tota_outp/n` -> Pads)** | **Virtual-Ground Sense Buffer (`tota_inp/n` -> Pads)** |
+| :--- | :--- | :--- |
+| **Supply Domain & Devices** | `3.3 V` thick-oxide I/O CMOS (`VDD_TEST_33`) | `3.3 V` thick-oxide I/O CMOS (`VDD_TEST_33`) |
+| **Topology** | Unity-gain **PMOS-input Class-AB Op-Amp** or **PMOS Super-Source-Follower** (linearized current source + output push-pull stage) | Ultra-low-C **PMOS Source Follower** (`x1`) OR **20 dB (`10×`) Differential Instrumentation Pre-Amp** (switched/selectable) |
+| **Input Interface & Loading** | Pure MOS gate input (`C_in < 100 fF`, `I_leak < 1 nA`) — **zero resistive DC loading** on bare OTA $r_o$ | Pure MOS gate input (`C_in < 25 fF`, `I_leak < 1 nA`) — prevents virtual-ground pole degradation |
+| **Linear Input Voltage Range** | `0.10 V` to `1.70 V` single-ended (`≥ 1.6 V` diff around `0.9 V` `VCMO`) | `0.75 V` to `1.05 V` around `0.90 V` `VCMO` (`±50 mV` diff AC linear) |
+| **Small-Signal Bandwidth (`C_L = 12 pF`)** | `≥ 150 MHz` (`-3 dB` driving bondpad + ESD + probe/cable) | `≥ 50 MHz` (`-3 dB` for `10 kHz – 10 MHz` virtual-ground lock-in) |
+| **Intrinsic Linearity (`HD3 / SFDR`)** | **`HD3 ≤ -85 dBc`** at `1.6 Vpp` diff @ `1 MHz` (must stay `> 15–20 dB` cleaner than the `60 dB` Test OTA!) | **`HD3 ≤ -75 dBc`** at `20 mVpp` diff |
+| **Gain Flatness / Matching** | Differential gain within `±0.2 dB` across `DC..20 MHz`, calibrated out by bench ratio `BUF_CAL` | Precision gain calibrated on-bench by shorting `tota_inp/n` to external ref tone |
+| **Input-Referred Noise** | `< 20 nV/√Hz` (`> 10 kHz`) | **`< 8 nV/√Hz`** (`> 10 kHz`) so `0.5 mVpp` virtual-ground tones resolve `> 60 dB` SNR |
+| **Drive Capability** | `12–15 pF || 1 MΩ` (or `50 Ω` back-terminated via external `45 Ω` series + `50 Ω` scope for `BW > 100 MHz`) | `12–15 pF || 1 MΩ` high-Z lock-in / differential buffer |
+| **Power & Isolation** | `~2–4 mA` from dedicated `VDD_TEST_33` pad; `test_buf_en = 0` powers down cleanly during ADC testing | Included in `VDD_TEST_33`; `test_buf_en = 0` isolates completely |
+
+### 5.4 Silicon-to-ML Correlation Loop
+1. Run Mode T1 on `Test OTA` across multiple `VREFD` and `adc_bias` settings to extract measured silicon $A_{\text{meas}}(v_{\text{od}})$.
+2. Run Mode T2 & ADC raw-bit sweeps (`ADC_1[7:6] = 2'b10/2'b11`) to measure effective dynamic compression at `100 MS/s`.
+3. Feed measured $A_{\text{meas}}(v_{\text{od}})$ directly into `train_pwl_ml_lut()` off-chip, load the updated 16-entry LUT over SPI (`13'h1080..13'h10FF`), re-run on-chip calibration (`nl_cal_en = 1`), and compare **SPICE-trained** vs. **Silicon-trained** INL/SFDR.
+
+---
+
+## 6. Complete SPI Register Map, Controls & Diagnostics
+
+All addresses extend the existing **13-bit flat host map** (`EXT_ADDR_W = 13`, Mode 0 SPI, `16-bit header {rw, 2'b00, addr[12:0]}` + 8-bit burst bytes) defined in [config_word_defs.sv](file:///home/lxusers/c/crgrace/verilog/gigasphere/src/config/config_word_defs.sv) and [regfile.sv](file:///home/lxusers/c/crgrace/verilog/gigasphere/src/config/regfile.sv). Existing addresses and reset defaults remain 100% backward compatible.
+
+### 6.1 Global Control & Test Registers (`addr[12] == 1`)
+
+| Register | Byte Addr | SPI Base Addr | Reset Default | Bit Fields & Description |
+| :--- | :---: | :---: | :---: | :--- |
+| **`ADC_1`** | `9` (`8'h09`) | `13'h1009` | `8'h00` | `[7:6]` `adc_output_select` (`00/01`: calibrated/diag; `10`: raw `synced_lsb`; `11`: raw `synced_msb`), `[5]` `adc_test_mode`, `[4]` `adc_sync_mode`, `[2]` `adc_disable_gb`, `[1:0]` `adc_pd` *(existing)* |
+| **`CAL_0`** | `31` (`8'h1F`) | `13'h101F` | `8'h00` | `[7]` `lms_sign_only`, `[6]` `cal_mode` (`0`: Avg, `1`: LMS), `[5]` `edge_select`, `[4]` `test_correction_logic`, `[3]` `adc_output_format`, `[2]` `load_config_defaults`, `[1]` `load_calib_defaults`, `[0]` `calibrate` *(existing)* |
+| **`CAL_1`** | `32` (`8'h20`) | `13'h1020` | `8'h7F` | `[7]` `lms_diag_mode` (`1`: stream each LMS step to `synced_adc_cal`), `[6:3]` `meas_cycles`, `[2:0]` `cal_stages` *(existing)* |
+| **`CAL_2`** | `33` (`8'h21`) | `13'h1021` | `8'h00` | `[7:4]` `lms_iters`, `[3:0]` `lms_mu_shift` *(existing)* |
+| **`CAL_CH_EN_LO/HI`** | `34..35` | `13'h1022..1023` | `8'hFF, 8'hFF` | Per-channel calibration enable mask `[15:0]` *(existing)* |
+| **`CAL_5`** *(New)* | `36` (`8'h24`) | `13'h1024` | `8'h00` | `[0]` `nl_cal_en` (`1`: run Phase B + ML LUT in cal), `[1]` `nl_corr_en` (`1`: enable parallel NL correction in `correction_logic`), `[2]` `nl_shared_mode` (`0`: per-stage `3..0`, `1`: shared Stage 0), `[3]` `nl_lut_3term_en` (`0`: `c3,c5` only, `1`: `c3,c5,c7`), `[5:4]` `nl_num_stages` (`0..3` $\to$ Stages `0..N`, default `3` = 4 stages when enabled), `[7]` `nl_load_lut_defaults` (reload SPICE-trained LUT) |
+| **`CAL_6`** *(New)* | `37` (`8'h25`) | `13'h1025` | `8'h57` | `[7:4]` `nl_iters` (A/B bootstrap passes per stage, default `5`), `[3:0]` `nl_mu_shift` ($\mu_{\text{NL}} = 1 - 2^{-\text{shift}}$; `0`: `0.5`, `3`: `0.875`; default `7` / custom encoding `0.875`) |
+| **`CAL_7`** *(New)* | `38` (`8'h26`) | `13'h1026` | `8'h20` | `[7:0]` `nl_rho_clamp_hi[11:4]` (upper safety clamp on $\rho_s$ to prevent divergence; default `8'h20` $\approx 0.031$) |
+| **`CAL_8`** *(New)* | `39` (`8'h27`) | `13'h1027` | `8'h0F` | `[3:0]` `nl_override_en[3:0]` (per-stage mask `1`: freeze `c3/c5/c7[s]` from SPI instead of updating via Phase B, for bench testing manual coefficients) |
+| **`FORCE_0..2`** | `44..46` | `13'h102C..102E` | `8'h00` | `[0]` `extern_force_enable`, `[4:2]` `extern_stage_select` (`0..6`), `[5]` `extern_force_refp`; `FORCE_1/2`: `refn`, `cm`, `msb`, `lsb`, `caldac_ctrl`, `clear_regs` *(existing)* |
+| **`MONITOR`** | `47` (`8'h2F`) | `13'h102F` | `8'h00` | `[7:5]` `imonitor_select`, `[4:2]` `vmonitor_select`, `[1]` `imonitor_enable`, `[0]` `vmonitor_enable`; **add in SPARE (`13'h102B`):** `test_ota_en`, `test_buf_en`, `test_vg_gain_20db` |
+
+### 6.2 Shared 16-Entry PWL ML LUT Bank (`addr[12] == 1`, `8'h80..8'hFF`)
+
+Each entry `k = 0..15` occupies **8 bytes** (`addr = 13'h1080 + k*8 + byte_idx`):
+- Bytes `0..1`: `rho_knot[k]` (`12-bit` unsigned, bits `[11:0]`)
+- Bytes `2..3`: `c3_knot[k]` (`12-bit` unsigned)
+- Bytes `4..5`: `c5_knot[k]` (`12-bit` unsigned)
+- Bytes `6..7`: `c7_knot[k]` (`12-bit` unsigned)
+
+Host R/W over SPI at any time when `busy == 0`; `CAL_5[7]` restores SPICE-trained reset defaults.
+
+### 6.3 Status & Diagnostic Readback Registers
+
+| Register / Slot | Address | Access | Contents / Diagnostic Meaning |
+| :--- | :---: | :---: | :--- |
+| **`STATUS_BUSY_LO/HI`** | `13'h1040..1041` | RO | Live `core_busy[15:0]` *(existing)* |
+| **`STATUS_DONE_LO/HI`** | `13'h1042..1043` | W1C | Sticky `cal_done[15:0]` *(existing)* |
+| **`STATUS_OVF_LO/HI`** | `13'h1044..1045` | W1C | Sticky `overflow_sticky[15:0]` *(existing)* |
+| **`STATUS_NL_DONE_LO/HI`** *(New)* | `13'h1046..1047` | W1C | Sticky `nl_cal_done[15:0]` confirming Phase B completed cleanly |
+| **`STATUS_NL_SAT_LO/HI`** *(New)* | `13'h1048..1049` | W1C | Sticky `nl_rho_sat[15:0]` flagging if any stage hit `nl_rho_clamp_hi` (divergence / clipping alert) |
+| **`CH_STATUS[0..15]`** | `13'h1060..106F` | RO | `{overflow, done, busy, nl_sat, nl_done, current_stage[2:0]}` |
+| **`lms_diag_valid` + `synced_adc_cal`** | Primary pins | Stream | When `CAL_1[7]=1`, streams every 24-bit LMS weight update step (`w0/w2`) directly to primary output before taking the next step *(existing)* |
+| **Per-Ch Weights & Gain/Off** | `addr[12]=0`, `slot 0..17, 31` | R/W | 24-bit `w0[ch][s]`, `w2[ch][s]`, `adc_gain[ch]`, `adc_offset[ch]` *(existing)* |
+| **Per-Ch NL Coeff & $\rho_s$ (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=0` | R/W | 24-bit word `{c5[11:0], c3[11:0]}` for channel `ch`, stage `s` |
+| **Per-Ch `c7` & Measured $\rho_s$ (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=1` | R/W | 24-bit word `{rho_meas[11:0], c7[11:0]}` — direct bench visibility into each stage's measured gain drop! |
+
+---
+
+## 7. Operating Modes & Fallback Matrix
+
+Because nonlinear calibration and correction sit cleanly behind independent enables (`nl_cal_en`, `nl_corr_en`, `ADC_1[7:6]`), every legacy and diagnostic fallback remains bit-exact and risk-free:
+
+| Mode | Description / When to Use | Exact SPI Settings (`CAL_0`, `CAL_1`, `CAL_5`, `ADC_1`) |
+| :--- | :--- | :--- |
+| **1. No Calibration** *(Reset Power-On)* | Uses ideal radix-1.9 weights (`def_w2`, `w0 = -def_w2`), NL bypassed | `CAL_0=8'h00`, `CAL_5=8'h00`, `ADC_1=8'h00` (`CAL_0[1]=1->0` reloads defaults) |
+| **2. Raw Decisions + Manual Force** *(Hardware Fallback)* | Bypasses all digital calibration/correction if weights or `cal_engine` fail; streams raw `synced_msb` / `synced_lsb` for off-chip reconstruction | `ADC_1[7:6]=2'b10` (`lsb`) or `2'b11` (`msb`); optional `FORCE_0..2` for manual bench stepping |
+| **3. Linear Direct Averaging** | Classic `2^meas_cycles` deterministic averaging (`PH_W0`, `PH_W2`, `PH_GAIN`, `PH_OFFSET`); clears old weights and re-calibrates linearly | `CAL_0=8'h01` (`cal_mode=0`), `CAL_1={1'b0, meas_cycles, 3'd7}`, `CAL_5=8'h00` |
+| **4. Linear LMS (Proportional or Sign-Only)** | Iterative LMS refinement from existing weights; ideal for low-disruption background re-tracking (`CAL_1[7]=1` streams every step on `synced_adc_cal`) | `CAL_0=8'h41` (Prop) or `8'hC1` (Sign-only), `CAL_2={iters, mu_shift}`, `CAL_5=8'h00` |
+| **5. Linear Cal + Manual Off-Chip NL Coeffs** | Run Linear Avg/LMS (`nl_cal_en=0`), write bench-fitted `(c3,c5,c7)` via SPI slots `5'h18..5'h1B`, enable `nl_corr_en=1` (tests NL datapath & custom curves independent of Phase B!) | `CAL_5=8'h02` (`nl_cal_en=0, nl_corr_en=1`), `CAL_8=8'h0F`, `CAL_0=8'h01` or `8'h41` |
+| **6. Full On-Chip ML-Bootstrapped NL Cal** *(Primary Experimental Mode)* | Runs per-stage (or shared Stage-0) A/B bootstrapping with 16-entry SPICE/silicon-trained PWL ML LUT + parallel 8-bit NL correction across Stages `0..3` | `CAL_5=8'h0B` (3-term per-stage) or `8'h03` (2-term), `CAL_6=8'h57`, `CAL_0=8'h01` or `8'h41` |
+
+---
+
+## 8. Recommended Implementation Roadmap
+
+1. **SPICE Characterization (180nm G RF):** Extract `rho_SPICE` and `100 MS/s` settled `vod` curves for the Stage-0 OTA across PVT + `VREFD` corners and generate the baseline 16-entry LUT.
+2. **Analog Model & RTL Prototype:** Add `force_cm`-in-cal to `adc_1p5b_stage_cal*.sv`, implement `CAL_5..8` + PWL LUT + per-stage Phase B FSM in `cal_engine` / `regfile`, and add the 3-stage pipelined parallel NL addon in `correction_logic` (using full `10 ns` registers for `100 MS/s` in 180nm).
+3. **Closed-Loop Verification:** Extend `gigasphere_ota_nl_tb.sv` and `gigasphere_top_tb.sv` to verify `0.27–0.41 LSB` at `A0=1000, 14 dB` in Questa/ModelSim RTL simulation alongside all 6 fallback modes.
+4. **Tapeout & Silicon Sweep:** Run bench `Test OTA` characterization, sweep `VREFD` + `adc_bias` on silicon, compare `nl_cal_en = 0` vs `1`, and validate SPICE-trained vs. silicon-retrained LUT performance over SPI.
