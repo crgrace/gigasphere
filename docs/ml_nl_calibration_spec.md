@@ -237,59 +237,68 @@ Because nonlinear terms are $< 0.1\%$ of full scale, `M4c_HW_Par8b` proved that 
 
 ## 5. On-Silicon Test OTA & Analog Test Buffer Specification
 
-### 5.1 On-Silicon Test OTA Structure
+### 5.1 On-Silicon Test OTA Structure & Closed-Loop Topology
 Include **one standalone copy of the Stage-0 MDAC OTA** near the pad ring / corner with dedicated test control:
-- **Layout & Matching:** Exact identical transistor sizing, finger multiplicity, orientation, poly/OD dummies, and local guard-rings as Stage-0 MDAC OTA. Connected to the same `adc_bias` current mirror (`ibias_50u`) with an optional external current-override pad.
-- **Pins Brought Out Through Multiplexed Analog Test Bus / Dedicated Pads:**
+- **Layout & Matching:** Exact identical transistor sizing, finger multiplicity, orientation, poly/OD dummies, and local guard-rings as the Stage-0 MDAC OTA. Connected to the same `adc_bias` current mirror (`ibias_50u`) with an optional external current-override pad.
+- **Pins Brought Out Through Dedicated / Multiplexed Test Pads:**
   - Differential summing nodes / OTA inputs: `tota_inp`, `tota_inn` (**never exposed directly to ESD pads without high-impedance on-chip switches / ultra-low-C buffer!**)
-  - Differential outputs: `tota_outp`, `tota_outn`
-  - Power-down control: `test_ota_pd` (SPI `MONITOR` register bit)
-- **Why Closed-Loop Test Topology (Never Open-Loop DC):**
-  At $A_0 = 1000\text{–}2000$ ($60\text{–}66\text{ dB}$), an unstabilized open-loop input offset of just `2 mV` saturates the output completely (`2 mV * 1000 = 2.0 V`). Instead, wrap the Test OTA in a **precision external resistive/switched feedback loop** ($\beta \approx 0.5$, e.g., $R_{\text{in}} = 10\text{ k}\Omega, R_f = 20\text{ k}\Omega$ off-chip, or switched-cap replica MDAC) so the DC operating point is stabilized across `v_od ∈ [-VREFD, +VREFD]`.
+  - Differential outputs: `tota_outp`, `tota_outn` (buffered through the `3.3 V` Main Output Buffer)
+  - Switched-cap CMFB clock input (`tota_cmfb_clk`) and power-down (`test_ota_en`)
+- **Closed-Loop Resistive Feedback Topology (Why & Two Crucial Caveats):**
+  At $A_0 = 1000\text{–}2000$ ($60\text{–}66\text{ dB}$), an unstabilized open-loop input offset of just `2 mV` saturates the output (`2 mV * 1000 = 2.0 V`). Instead, wrap the Test OTA in a **precision external resistive feedback loop** ($\beta \approx 0.5$, e.g., $R_{\text{in}} = 10\text{ k}\Omega, R_f = 20\text{ k}\Omega$ off-chip) obeying two circuit rules:
+  1. **Caveat A — Put the `3.3 V` Output Buffer *Inside* the Feedback Loop:** A single-stage `60 dB` telescopic or folded-cascode OTA (`g_m ≈ 5–10 mS`) has high output impedance ($r_o = A_0 / g_m \approx 100\text{–}200\text{ k}\Omega$). Connecting an external `20 kΩ` $R_f$ directly to `tota_outp/n` loads $r_o$ in parallel and crushes $A_0$ (`60 -> ~46 dB`), corrupting the curve being measured. Placing the pure-MOS-gate `3.3 V` Main Output Buffer (`C_in < 100 fF`, `I_leak < 1 nA`) **inside** the loop isolates the bare OTA from all external resistive/pad loading while cleanly driving $R_f$ and the bench analyzer.
+  2. **Caveat B — Clock the Test OTA SC-CMFB:** If the Stage-0 OTA uses switched-cap common-mode feedback (`SC-CMFB`), continue clocking the Test OTA's SC-CMFB (e.g., at `~1 MHz` via `tota_cmfb_clk`) during DC/low-frequency resistive sweeps so `VCMO` remains tightly regulated without adding a separate continuous-time CMFB loop.
 
 ```mermaid
 flowchart LR
-    EXT_DC["Bench Swept DC + Small AC Tone"] --> RES_IN["Precision External Rin, Rf Network"]
+    EXT_DC["Bench Swept DC + Small AC Tone"] --> RES_IN["Precision External Rin (10 kOhm)"]
     RES_IN --> VGD["Test OTA Virtual Ground (tota_inp, tota_inn)"]
-    VGD --> OTA["On-Chip Stage-0 Replica Test OTA"]
-    OTA -->|"tota_outp, tota_outn"| BUF_OUT["3.3V Main Output Buffer (HD3 < -85dBc)"]
+    CMFB["SC-CMFB Clock (~1 MHz, tota_cmfb_clk)"] --> OTA["On-Chip Stage-0 Replica Test OTA"]
+    VGD --> OTA
+    OTA -->|"tota_outp, tota_outn (zero resistive load)"| BUF_OUT["3.3V Main Output Buffer (HD3 < -85dBc)"]
     VGD -->|"direct tap (<25fF)"| BUF_VG["3.3V Virtual-Ground Sense Buffer"]
-    BUF_OUT --> PAD_O["Bench Diff Scope / Spectrum Analyzer / Lock-In"]
+    BUF_OUT -->|"Bondpad (PAD_O)"| PAD_O["Bench Diff Scope / Spectrum Analyzer / Lock-In"]
+    BUF_OUT -->|"External Rf (20 kOhm) feedback from PAD_O"| RES_IN
     BUF_VG --> PAD_V["Bench Lock-In / 24b Aux ADC"]
-    OTA -->|"Rf feedback"| RES_IN
 ```
 
-### 5.2 Characterization Modes on the Bench
-1. **Mode T1 — Quasi-Static $A_{\text{diff}}(v_{\text{od}})$ Sweep (Lock-In / Coherent FFT):**
-   - Apply a slow stepped DC voltage (`±0.9 V`) to sweep the OTA output `v_od` across `[-VREFD, +VREFD]`, superimposed with a small low-frequency tone (`e.g. 5–20 mVpp` at `10 kHz`).
-   - Measure **both** the main output AC amplitude `v_od,ac` (via Output Buffer) **and** the virtual-ground AC error `v_id,ac` (via Virtual-Ground Sense Buffer).
-   - Direct gain at every bias point:
-     $$A(v_{\text{od}}) = -\frac{v_{\text{od,ac}}}{v_{\text{id,ac}}}$$
-     Completely immune to DC input offset, $1/f$ noise, and resistor ratio mismatch!
-2. **Mode T2 — Closed-Loop Large-Signal Harmonic / Settling Test:**
-   - Apply a pure low-distortion sine (`1–10 MHz` through external passive bandpass filter) at variable amplitude and measure output `HD3 / HD5` vs. swing via the Output Buffer (comparing directly against the ML-predicted `(c3, c5)` polynomial).
+### 5.2 Why a Standalone Switched-Cap Replica MDAC Is Not Used
+While a full copy of the Stage-0 MDAC (`OTA + C_s/C_f + switches + forced 01`) is physically possible, **resistive feedback around the bare Test OTA + real ADC dynamic testing** is strongly preferred over a switched-cap replica on pads for two reasons:
+1. **Return-to-Zero Buffer Slew:** During $\phi_1$ (`5 ns` at `100 MS/s`), an MDAC resets to `VCMO`, and during $\phi_2$ it steps to `v_od`. Driving a `100 MHz` return-to-zero `1.6 Vpp` pulse train straight into an output buffer forces violent slewing on every clock edge, masking the OTA's own `HD3/HD5` unless an extra on-chip Track-and-Hold circuit is added ahead of the buffer.
+2. **Poor $A(v_{\text{od}})$ Observability:** Without direct virtual-ground access, a switched-cap replica only exposes closed-loop gain $G_{\text{CL}}(v_{\text{od}}) = G / (1 + G/A(v_{\text{od}}))$. At $A_0 = 1000$, finite-gain error is only `~0.19%`, making $A(v_{\text{od}})$ extraction fragile against capacitor mismatch and buffer gain drift compared to measuring $v_{\text{od,ac}}/v_{\text{id,ac}}$ directly across a resistive loop.
 
-### 5.3 Detailed On-Chip Analog Test Buffer Specifications (`3.3 V` Thick-Oxide I/O)
+### 5.3 Combined Bench Strategy (Static Test OTA + Real ADC Dynamic Sweeps)
+1. **Mode T1 — Quasi-Static $A_{\text{diff}}(v_{\text{od}})$ Sweep on Test OTA (Buffer-in-Loop Resistive Feedback):**
+   - Apply a slow stepped DC voltage (`±0.9 V`) to sweep the OTA output `v_od` across `[-VREFD, +VREFD]`, superimposed with a small low-frequency tone (`e.g. 5–20 mVpp` at `10 kHz`) while clocking SC-CMFB (`~1 MHz`).
+   - Measure **both** the main output AC amplitude `v_od,ac` (at `PAD_O`) **and** the virtual-ground AC error `v_id,ac` (via Virtual-Ground Sense Buffer). Direct open-loop gain at every swing point is:
+     $$A(v_{\text{od}}) = -\frac{v_{\text{od,ac}}}{v_{\text{id,ac}}}$$
+     Completely immune to DC input offset, $1/f$ noise, buffer gain, and external resistor ratio mismatch!
+2. **Mode T2 — Closed-Loop Large-Signal Harmonic Test on Test OTA:**
+   - Apply a pure low-distortion sine (`1–10 MHz` through external passive bandpass filter) at variable amplitude and measure output `HD3 / HD5` vs. swing at `PAD_O`, comparing directly against the ML-predicted `(c3, c5, c7)` inverse polynomial.
+3. **Mode T3 — Dynamic `10 MS/s` vs. `100 MS/s` Pipeline Settling Isolation (Using Real ADC Ch 0):**
+   - Rather than building a switched-cap replica MDAC, use **Channel 0 of the real ADC** (with `ADC_1[7:6]` raw-decision readout) to measure effective compression across clock rates (`10 MS/s` slow static limit vs. `100 MS/s` full speed) as `VREFD` and `adc_bias` are swept — isolating dynamic slewing/settling nonlinearity directly on real silicon with zero extra test circuitry.
+
+### 5.4 Detailed On-Chip Analog Test Buffer Specifications (`3.3 V` Thick-Oxide I/O)
 
 Because the core OTA runs on **`1.8 V`** (`VREFD` up to `1.5–1.6 V` differential around `VCMO = 0.9 V`, i.e., `0.15 V` to `1.65 V` per pin), building the test buffers in **TSMC 180nm G RF `3.3 V` thick-oxide I/O devices** (`VDD33 = 3.3 V`) places the entire `1.8 V` core swing inside the buffer's most linear mid-rail sweet spot (`> 0.75 V` headroom above/below rails, **zero** buffer cascode compression!). Level-shifting `VCMO` (e.g., via PMOS source follower into `3.3 V` stage centered around `~1.65 V`) keeps gate-source overdrives constant.
 
-| Specification Parameter | **Main Output Buffer (`tota_outp/n` -> Pads)** | **Virtual-Ground Sense Buffer (`tota_inp/n` -> Pads)** |
+| Specification Parameter | **Main Output Buffer (`tota_outp/n` -> `PAD_O`, Inside Loop)** | **Virtual-Ground Sense Buffer (`tota_inp/n` -> `PAD_V`)** |
 | :--- | :--- | :--- |
 | **Supply Domain & Devices** | `3.3 V` thick-oxide I/O CMOS (`VDD_TEST_33`) | `3.3 V` thick-oxide I/O CMOS (`VDD_TEST_33`) |
 | **Topology** | Unity-gain **PMOS-input Class-AB Op-Amp** or **PMOS Super-Source-Follower** (linearized current source + output push-pull stage) | Ultra-low-C **PMOS Source Follower** (`x1`) OR **20 dB (`10×`) Differential Instrumentation Pre-Amp** (switched/selectable) |
 | **Input Interface & Loading** | Pure MOS gate input (`C_in < 100 fF`, `I_leak < 1 nA`) — **zero resistive DC loading** on bare OTA $r_o$ | Pure MOS gate input (`C_in < 25 fF`, `I_leak < 1 nA`) — prevents virtual-ground pole degradation |
 | **Linear Input Voltage Range** | `0.10 V` to `1.70 V` single-ended (`≥ 1.6 V` diff around `0.9 V` `VCMO`) | `0.75 V` to `1.05 V` around `0.90 V` `VCMO` (`±50 mV` diff AC linear) |
-| **Small-Signal Bandwidth (`C_L = 12 pF`)** | `≥ 150 MHz` (`-3 dB` driving bondpad + ESD + probe/cable) | `≥ 50 MHz` (`-3 dB` for `10 kHz – 10 MHz` virtual-ground lock-in) |
+| **Small-Signal Bandwidth (`C_L = 12 pF`)** | `≥ 150 MHz` (`-3 dB` driving bondpad + ESD + `Rf` + probe/cable; phase margin `> 60°` inside external resistive loop) | `≥ 50 MHz` (`-3 dB` for `10 kHz – 10 MHz` virtual-ground lock-in) |
 | **Intrinsic Linearity (`HD3 / SFDR`)** | **`HD3 ≤ -85 dBc`** at `1.6 Vpp` diff @ `1 MHz` (must stay `> 15–20 dB` cleaner than the `60 dB` Test OTA!) | **`HD3 ≤ -75 dBc`** at `20 mVpp` diff |
 | **Gain Flatness / Matching** | Differential gain within `±0.2 dB` across `DC..20 MHz`, calibrated out by bench ratio `BUF_CAL` | Precision gain calibrated on-bench by shorting `tota_inp/n` to external ref tone |
 | **Input-Referred Noise** | `< 20 nV/√Hz` (`> 10 kHz`) | **`< 8 nV/√Hz`** (`> 10 kHz`) so `0.5 mVpp` virtual-ground tones resolve `> 60 dB` SNR |
-| **Drive Capability** | `12–15 pF || 1 MΩ` (or `50 Ω` back-terminated via external `45 Ω` series + `50 Ω` scope for `BW > 100 MHz`) | `12–15 pF || 1 MΩ` high-Z lock-in / differential buffer |
+| **Drive Capability** | Drives `Rf = 20–50 kΩ` feedback resistor + `12–15 pF || 1 MΩ` bench load (or `50 Ω` via external series termination) | `12–15 pF || 1 MΩ` high-Z lock-in / differential buffer |
 | **Power & Isolation** | `~2–4 mA` from dedicated `VDD_TEST_33` pad; `test_buf_en = 0` powers down cleanly during ADC testing | Included in `VDD_TEST_33`; `test_buf_en = 0` isolates completely |
 
-### 5.4 Silicon-to-ML Correlation Loop
-1. Run Mode T1 on `Test OTA` across multiple `VREFD` and `adc_bias` settings to extract measured silicon $A_{\text{meas}}(v_{\text{od}})$.
-2. Run Mode T2 & ADC raw-bit sweeps (`ADC_1[7:6] = 2'b10/2'b11`) to measure effective dynamic compression at `100 MS/s`.
-3. Feed measured $A_{\text{meas}}(v_{\text{od}})$ directly into `train_pwl_ml_lut()` off-chip, load the updated 16-entry LUT over SPI (`13'h1080..13'h10FF`), re-run on-chip calibration (`nl_cal_en = 1`), and compare **SPICE-trained** vs. **Silicon-trained** INL/SFDR.
+### 5.5 Silicon-to-ML Correlation Loop
+1. Run Mode T1 on `Test OTA` across multiple `VREFD` and `adc_bias` settings to extract measured silicon static $A_{\text{meas}}(v_{\text{od}})$.
+2. Run Mode T2 and Mode T3 (`10 MS/s` vs. `100 MS/s` on Channel 0 via `ADC_1[7:6]`) to quantify combined static + dynamic settling compression at `100 MS/s`.
+3. Feed measured curves directly into `train_pwl_ml_lut()` off-chip, load the updated 16-entry LUT over SPI (`13'h1080..13'h10FF`), re-run on-chip calibration (`nl_cal_en = 1`), and compare **SPICE-trained** vs. **Silicon-trained** INL/SFDR.
 
 ---
 
@@ -311,7 +320,7 @@ All addresses extend the existing **13-bit flat host map** (`EXT_ADDR_W = 13`, M
 | **`CAL_7`** *(New)* | `38` (`8'h26`) | `13'h1026` | `8'h20` | `[7:0]` `nl_rho_clamp_hi[11:4]` (upper safety clamp on $\rho_s$ to prevent divergence; default `8'h20` $\approx 0.031$) |
 | **`CAL_8`** *(New)* | `39` (`8'h27`) | `13'h1027` | `8'h0F` | `[3:0]` `nl_override_en[3:0]` (per-stage mask `1`: freeze `c3/c5/c7[s]` from SPI instead of updating via Phase B, for bench testing manual coefficients) |
 | **`FORCE_0..2`** | `44..46` | `13'h102C..102E` | `8'h00` | `[0]` `extern_force_enable`, `[4:2]` `extern_stage_select` (`0..6`), `[5]` `extern_force_refp`; `FORCE_1/2`: `refn`, `cm`, `msb`, `lsb`, `caldac_ctrl`, `clear_regs` *(existing)* |
-| **`MONITOR`** | `47` (`8'h2F`) | `13'h102F` | `8'h00` | `[7:5]` `imonitor_select`, `[4:2]` `vmonitor_select`, `[1]` `imonitor_enable`, `[0]` `vmonitor_enable`; **add in SPARE (`13'h102B`):** `test_ota_en`, `test_buf_en`, `test_vg_gain_20db` |
+| **`MONITOR`** | `47` (`8'h2F`) | `13'h102F` | `8'h00` | `[7:5]` `imonitor_select`, `[4:2]` `vmonitor_select`, `[1]` `imonitor_enable`, `[0]` `vmonitor_enable`; **add in SPARE (`13'h102B`):** `test_ota_en`, `test_buf_en`, `test_vg_gain_20db`, `tota_cmfb_clk_en` |
 
 ### 6.2 Shared 16-Entry PWL ML LUT Bank (`addr[12] == 1`, `8'h80..8'hFF`)
 
