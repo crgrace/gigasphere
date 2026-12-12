@@ -37,6 +37,7 @@ module cal_unit_tb;
     logic        g_sel;
     logic        o_sel;
     logic        write;
+    logic        lms_diag_valid;
 
     // cal_unit inputs
     logic [15:0] w0 [0:14];
@@ -51,6 +52,10 @@ module cal_unit_tb;
     logic [3:0]  meas_cycles             = 4'd1; // 2^1 = 2 cycles
     logic [2:0]  cal_stages              = 3'd3; // stages 2, 1, 0
     logic        calibrate               = 1'b0;
+    logic        cal_mode                = 1'b0;
+    logic        lms_diag_mode           = 1'b0;
+    logic [3:0]  lms_mu_shift            = 4'd0;
+    logic [3:0]  lms_iters               = 4'd0;
     logic        edge_select             = 1'b0;
     logic        extern_force_refp       = 1'b0;
     logic        extern_force_refn       = 1'b0;
@@ -98,6 +103,7 @@ module cal_unit_tb;
         .g_sel                  (g_sel),
         .o_sel                  (o_sel),
         .write                  (write),
+        .lms_diag_valid         (lms_diag_valid),
         .w0                     (w0),
         .w2                     (w2),
         .msb                    (msb),
@@ -110,10 +116,11 @@ module cal_unit_tb;
         .meas_cycles            (meas_cycles),
         .cal_stages             (cal_stages),
         .calibrate              (calibrate),
-        .cal_mode               (1'b0),
+        .cal_mode               (cal_mode),
         .lms_sign_only          (1'b0),
-        .lms_mu_shift           (4'd0),
-        .lms_iters              (4'd0),
+        .lms_diag_mode          (lms_diag_mode),
+        .lms_mu_shift           (lms_mu_shift),
+        .lms_iters              (lms_iters),
         .edge_select            (edge_select),
         .extern_force_refp      (extern_force_refp),
         .extern_force_refn      (extern_force_refn),
@@ -310,8 +317,53 @@ module cal_unit_tb;
         check16("cal_status_done", {8'd0, rf_rdata}, 16'h0001);
         rf_read = 1'b0;
 
+        // 4. LMS diagnostic mode: stream each step onto synced_adc_cal and hold between steps
+        begin
+            int          diag_cnt;
+            logic [15:0] prev_hold;
+            logic        hold_seen;
+            diag_cnt      = 0;
+            hold_seen     = 1'b0;
+            cal_mode      = 1'b1;
+            lms_diag_mode = 1'b1;
+            lms_mu_shift  = 4'd2;
+            lms_iters     = 4'd2; // 4 iters per weight => 8 pulses
+            cal_stages    = 3'd1;
+            meas_cycles   = 4'd0;
+            calibrate     = 1'b1;
+
+            timeout = 0;
+            while (!busy && timeout < 20) begin
+                @(posedge clk1);
+                timeout++;
+            end
+
+            timeout = 0;
+            while (busy && timeout < 10000) begin
+                @(posedge clk1);
+                #1;
+                if (lms_diag_valid) begin
+                    check16($sformatf("diag_match_%0d", diag_cnt), synced_adc_cal, write_data);
+                    prev_hold = synced_adc_cal;
+                    hold_seen = 1'b1;
+                    diag_cnt++;
+                end else if (hold_seen && busy) begin
+                    check16("diag_hold", synced_adc_cal, prev_hold);
+                end
+                timeout++;
+            end
+            calibrate     = 1'b0;
+            cal_mode      = 1'b0;
+            lms_diag_mode = 1'b0;
+            repeat (6) @(posedge clk1);
+            #1;
+            check16("diag_pulse_cnt", 16'(diag_cnt), 16'd8);
+            // Normal calibrated output returns after busy deasserts
+            check16("diag_post_idle", {15'd0, lms_diag_valid}, 16'd0);
+        end
+
         if (err_cnt == 0) begin
-            $display("cal_unit_tb: closed-loop cal_unit + unified regfile integration passed.");
+            $display("cal_unit_tb: closed-loop cal_unit + unified regfile + LMS diag integration passed.");
             $display("TEST_PASSED");
         end else begin
             $display("TEST_FAILED: %0d errors", err_cnt);

@@ -28,6 +28,7 @@ module cal_engine_tb;
     logic        g_sel;
     logic        o_sel;
     logic        write;
+    logic        lms_diag_valid;
 
     logic [15:0] adc_output;
     logic [15:0] current_weight;
@@ -36,6 +37,7 @@ module cal_engine_tb;
     logic        calibrate     = 1'b0;
     logic        cal_mode      = 1'b0;
     logic        lms_sign_only = 1'b0;
+    logic        lms_diag_mode = 1'b0;
     logic [3:0]  lms_mu_shift  = 4'd0;
     logic [3:0]  lms_iters     = 4'd0;
     logic        preload_lms    = 1'b0;
@@ -44,6 +46,10 @@ module cal_engine_tb;
     logic        write_d;
     logic [15:0] cap_w0 [0:2];
     logic [15:0] cap_w2 [0:2];
+    logic [15:0] diag_w0_stream [0:15];
+    logic [15:0] diag_w2_stream [0:15];
+    int          diag_w0_cnt;
+    int          diag_w2_cnt;
     logic [15:0] cap_g;
     logic [15:0] cap_off;
     int          w0_cnt;
@@ -66,6 +72,7 @@ module cal_engine_tb;
         .g_sel           (g_sel),
         .o_sel           (o_sel),
         .write           (write),
+        .lms_diag_valid  (lms_diag_valid),
         .adc_output      (adc_output),
         .current_weight  (current_weight),
         .meas_cycles     (meas_cycles),
@@ -73,6 +80,7 @@ module cal_engine_tb;
         .calibrate       (calibrate),
         .cal_mode        (cal_mode),
         .lms_sign_only   (lms_sign_only),
+        .lms_diag_mode   (lms_diag_mode),
         .lms_mu_shift    (lms_mu_shift),
         .lms_iters       (lms_iters),
         .clk             (clk),
@@ -134,6 +142,8 @@ module cal_engine_tb;
             w2_cnt         <= 0;
             g_cnt          <= 0;
             o_cnt          <= 0;
+            diag_w0_cnt    <= 0;
+            diag_w2_cnt    <= 0;
             saw_clr_in_lms <= 1'b0;
         end else if (preload_lms) begin
             cap_w0[0]      <= 16'd1500;
@@ -142,11 +152,22 @@ module cal_engine_tb;
             w2_cnt         <= 0;
             g_cnt          <= 0;
             o_cnt          <= 0;
+            diag_w0_cnt    <= 0;
+            diag_w2_cnt    <= 0;
             saw_clr_in_lms <= 1'b0;
         end else begin
             write_d <= write;
             if (cal_mode && clear_regs) begin
                 saw_clr_in_lms <= 1'b1;
+            end
+            if (lms_diag_valid) begin
+                if (!weight_sel) begin
+                    if (diag_w0_cnt < 16) diag_w0_stream[diag_w0_cnt] <= write_data;
+                    diag_w0_cnt <= diag_w0_cnt + 1;
+                end else begin
+                    if (diag_w2_cnt < 16) diag_w2_stream[diag_w2_cnt] <= write_data;
+                    diag_w2_cnt <= diag_w2_cnt + 1;
+                end
             end
             if (write && !write_d) begin
                 if (g_sel) begin
@@ -269,8 +290,62 @@ module cal_engine_tb;
         check("lms_gain_meas",     cap_g,                   16'd12000);
         check("lms_offset_meas",   cap_off,                 16'd500);
 
+        // 3. LMS diagnostic streaming mode (8 iterations/weight, step-by-step trajectory)
+        preload_lms = 1'b1;
+        @(posedge clk);
+        preload_lms = 1'b0;
+
+        cal_mode      = 1'b1;
+        lms_diag_mode = 1'b1;
+        lms_sign_only = 1'b0;
+        lms_mu_shift  = 4'd1; // step = 1/2
+        lms_iters     = 4'd3; // 8 iterations
+        cal_stages    = 3'd1;
+        meas_cycles   = 4'd0;
+        calibrate     = 1'b1;
+
+        timeout = 0;
+        while (!busy && timeout < 20) begin
+            @(posedge clk);
+            timeout++;
+        end
+        timeout = 0;
+        while (busy && timeout < 20000) begin
+            @(posedge clk);
+            timeout++;
+        end
+        if (busy) begin
+            $error("FAIL: cal_engine LMS diagnostic timed out");
+            err_cnt++;
+        end
+
+        calibrate     = 1'b0;
+        lms_diag_mode = 1'b0;
+        repeat (3) @(posedge clk);
+
+        check("diag_w0_cnt", 16'(diag_w0_cnt), 16'd8);
+        check("diag_w2_cnt", 16'(diag_w2_cnt), 16'd8);
+        check("diag_w0_0",   diag_w0_stream[0], 16'd1750);
+        check("diag_w0_1",   diag_w0_stream[1], 16'd1875);
+        check("diag_w0_2",   diag_w0_stream[2], 16'd1937);
+        check("diag_w0_3",   diag_w0_stream[3], 16'd1968);
+        check("diag_w0_4",   diag_w0_stream[4], 16'd1984);
+        check("diag_w0_5",   diag_w0_stream[5], 16'd1992);
+        check("diag_w0_6",   diag_w0_stream[6], 16'd1996);
+        check("diag_w0_7",   diag_w0_stream[7], 16'd1998);
+        check("diag_w2_0",   diag_w2_stream[0], 16'd2750);
+        check("diag_w2_1",   diag_w2_stream[1], 16'd2625);
+        check("diag_w2_2",   diag_w2_stream[2], 16'd2563);
+        check("diag_w2_3",   diag_w2_stream[3], 16'd2532);
+        check("diag_w2_4",   diag_w2_stream[4], 16'd2516);
+        check("diag_w2_5",   diag_w2_stream[5], 16'd2508);
+        check("diag_w2_6",   diag_w2_stream[6], 16'd2504);
+        check("diag_w2_7",   diag_w2_stream[7], 16'd2502);
+        check("diag_w0_fin", cap_w0[0],         16'd1998);
+        check("diag_w2_fin", cap_w2[0],         16'd2502);
+
         if (err_cnt == 0) begin
-            $display("cal_engine_tb: direct + closed-loop LMS runs verified.");
+            $display("cal_engine_tb: direct + closed-loop LMS + diag streaming runs verified.");
             $display("TEST_PASSED");
         end else begin
             $display("TEST_FAILED: %0d errors", err_cnt);

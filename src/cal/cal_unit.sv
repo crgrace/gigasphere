@@ -34,6 +34,7 @@ module cal_unit #(
     output logic                      g_sel,                  // Gain write strobe
     output logic                      o_sel,                  // Offset write strobe
     output logic                      write,                  // Write strobe to CL regfile
+    output logic                      lms_diag_valid,         // 1-cycle strobe when diag weight valid
     input  var logic [DATA_WIDTH-1:0] w0 [0:NUM_STAGES-1],    // Stage weights (00)
     input  var logic [DATA_WIDTH-1:0] w2 [0:NUM_STAGES-1],    // Stage weights (10)
     input  logic [0:NUM_STAGES-1]     msb,                    // Raw stage MSBs
@@ -50,6 +51,7 @@ module cal_unit #(
     input  logic                      lms_sign_only,          // 0: sign*mag, 1: sign-only LMS
     input  logic [LMS_MU_W-1:0]       lms_mu_shift,           // Log2 inverse LMS step size
     input  logic [LMS_ITER_W-1:0]     lms_iters,              // Log2 LMS iterations
+    input  logic                      lms_diag_mode,          // 1: pause 1 cycle to stream LMS weights
     input  logic                      edge_select,            // 0: nominal, 1: 180-deg phase shift
     input  logic                      extern_force_refp,      // External override: force_refp
     input  logic                      extern_force_refn,      // External override: force_refn
@@ -67,6 +69,9 @@ module cal_unit #(
     logic [0:NUM_STAGES-1]     msb_internal;
     logic [0:NUM_STAGES-1]     lsb_internal;
     logic [DATA_WIDTH-1:0]     calibrated_adc_out;
+    logic [DATA_WIDTH-1:0]     synced_adc_cal_raw;
+    logic [DATA_WIDTH-1:0]     lms_diag_hold;
+    logic                      lms_diag_valid_int;
     logic [DATA_WIDTH-1:0]     current_weight;
     logic                      force_msb;
     logic                      force_lsb;
@@ -139,6 +144,7 @@ module cal_unit #(
         .g_sel           (g_sel),
         .o_sel           (o_sel),
         .write           (write),
+        .lms_diag_valid  (lms_diag_valid_int),
         .adc_output      (calibrated_adc_out),
         .current_weight  (current_weight),
         .meas_cycles     (meas_cycles),
@@ -146,6 +152,7 @@ module cal_unit #(
         .calibrate       (calibrate),
         .cal_mode        (cal_mode),
         .lms_sign_only   (lms_sign_only),
+        .lms_diag_mode   (lms_diag_mode),
         .lms_mu_shift    (lms_mu_shift),
         .lms_iters       (lms_iters),
         .clk             (clk2),
@@ -176,12 +183,35 @@ module cal_unit #(
     ) u_data_capture (
         .synced_msb     (synced_msb),
         .synced_lsb     (synced_lsb),
-        .synced_adc_cal (synced_adc_cal),
+        .synced_adc_cal (synced_adc_cal_raw),
         .msb            (msb),
         .lsb            (lsb),
         .adc_cal        (calibrated_adc_out),
         .edge_select    (edge_select),
         .clk            (clk)
     );
+
+    // Synchronize clk2-domain LMS diagnostic weight updates onto clk domain and hold
+    always_ff @(posedge clk or negedge reset_n) begin : lms_diag_sync
+        if (!reset_n) begin
+            lms_diag_valid <= 1'b0;
+            lms_diag_hold  <= '0;
+        end else begin
+            lms_diag_valid <= lms_diag_valid_int;
+            if (!busy) begin
+                lms_diag_hold <= '0;
+            end else if (lms_diag_valid_int) begin
+                lms_diag_hold <= write_data;
+            end
+        end
+    end : lms_diag_sync
+
+    always_comb begin
+        if (cal_mode && lms_diag_mode && busy) begin
+            synced_adc_cal = lms_diag_hold;
+        end else begin
+            synced_adc_cal = synced_adc_cal_raw;
+        end
+    end
 
 endmodule : cal_unit

@@ -32,6 +32,7 @@ module gigasphere_ota_nl_tb;
     logic [DATA_W-1:0]         synced_adc_cal [0:0];
     logic [0:NUM_STAGES-1]     synced_msb     [0:0];
     logic [0:NUM_STAGES-1]     synced_lsb     [0:0];
+    logic [0:0]                lms_diag_valid;
     logic [0:0]                busy;
     logic [0:0]                adc_force_refp;
     logic [0:0]                adc_force_refn;
@@ -91,6 +92,7 @@ module gigasphere_ota_nl_tb;
         .synced_adc_cal      (synced_adc_cal),
         .synced_msb          (synced_msb),
         .synced_lsb          (synced_lsb),
+        .lms_diag_valid      (lms_diag_valid),
         .busy                (busy),
         .adc_force_refp      (adc_force_refp),
         .adc_force_refn      (adc_force_refn),

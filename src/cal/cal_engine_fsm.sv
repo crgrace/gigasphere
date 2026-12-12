@@ -1,7 +1,8 @@
 //==============================================================================
 // Module: cal_engine_fsm
-// Description: Simplified 9-state control FSM parameterized by measurement
-//              phase (PH_W0, PH_W2, PH_GAIN, PH_OFFSET) and sub-step (add/sub).
+// Description: Simplified 10-state control FSM parameterized by measurement
+//              phase (PH_W0, PH_W2, PH_GAIN, PH_OFFSET) and sub-step (add/sub),
+//              with optional LMS diagnostic output cycle (DIAG_OUT).
 //              All outputs are registered to prevent glitches.
 //==============================================================================
 module cal_engine_fsm (
@@ -24,6 +25,7 @@ module cal_engine_fsm (
     output logic       ld_lms_iters,      // Load number of LMS iterations
     output logic       ld_weight,         // Latch computed weight
     output logic       lms_update_en,     // Select incremental LMS weight update
+    output logic       lms_diag_valid,    // 1-cycle strobe when diag weight emitted
     output logic       weight_sel,        // 0: w0, 1: w2
     output logic       g_sel,             // Select gain register write
     output logic       o_sel,             // Select offset register write
@@ -34,6 +36,7 @@ module cal_engine_fsm (
     output logic       write,             // Write strobe to register file
     input  logic       calibrate,         // Start calibration command
     input  logic       cal_mode,          // 0: direct averaging, 1: iterative LMS
+    input  logic       lms_diag_mode,     // 1: pause 1 cycle to stream LMS weights
     input  logic       latency_cnt_max,   // Latency counter reached max
     input  logic       stage_cnt_zero,    // Stage counter reached zero
     input  logic       cycle_cnt_zero,    // Cycle counter reached zero
@@ -51,7 +54,8 @@ module cal_engine_fsm (
         MEASURE      = 4'd5,
         WRITE_LD     = 4'd6,
         WRITE_EN     = 4'd7,
-        DONE         = 4'd8
+        DONE         = 4'd8,
+        DIAG_OUT     = 4'd9
     } state_t;
 
     typedef enum logic [1:0] {
@@ -131,35 +135,62 @@ module cal_engine_fsm (
             end
 
             WRITE_EN: begin
-                unique case (phase)
-                    PH_W0: begin
-                        next_state    = WAIT_LATENCY;
-                        next_sub_step = 1'b0;
-                        if (!cal_mode || iter_cnt_zero) begin
-                            next_phase = PH_W2;
+                if (cal_mode && lms_diag_mode &&
+                    ((phase == PH_W0) || (phase == PH_W2))) begin
+                    next_state    = DIAG_OUT;
+                    next_phase    = phase;
+                    next_sub_step = 1'b0;
+                end else begin
+                    unique case (phase)
+                        PH_W0: begin
+                            next_state    = WAIT_LATENCY;
+                            next_sub_step = 1'b0;
+                            if (!cal_mode || iter_cnt_zero) begin
+                                next_phase = PH_W2;
+                            end
                         end
-                    end
-                    PH_W2: begin
-                        next_sub_step = 1'b0;
-                        if (cal_mode && !iter_cnt_zero) begin
-                            next_state = WAIT_LATENCY;
-                        end else if (stage_cnt_zero) begin
-                            next_state = WAIT_LATENCY;
-                            next_phase = PH_GAIN;
-                        end else begin
-                            next_state = STAGE_START;
-                            next_phase = PH_W0;
+                        PH_W2: begin
+                            next_sub_step = 1'b0;
+                            if (cal_mode && !iter_cnt_zero) begin
+                                next_state = WAIT_LATENCY;
+                            end else if (stage_cnt_zero) begin
+                                next_state = WAIT_LATENCY;
+                                next_phase = PH_GAIN;
+                            end else begin
+                                next_state = STAGE_START;
+                                next_phase = PH_W0;
+                            end
                         end
+                        PH_GAIN: begin
+                            next_state    = WAIT_LATENCY;
+                            next_phase    = PH_OFFSET;
+                            next_sub_step = 1'b0;
+                        end
+                        PH_OFFSET: begin
+                            next_state = DONE;
+                        end
+                    endcase
+                end
+            end
+
+            DIAG_OUT: begin
+                next_sub_step = 1'b0;
+                if (phase == PH_W0) begin
+                    next_state = WAIT_LATENCY;
+                    if (iter_cnt_zero) begin
+                        next_phase = PH_W2;
                     end
-                    PH_GAIN: begin
-                        next_state    = WAIT_LATENCY;
-                        next_phase    = PH_OFFSET;
-                        next_sub_step = 1'b0;
+                end else begin
+                    if (!iter_cnt_zero) begin
+                        next_state = WAIT_LATENCY;
+                    end else if (stage_cnt_zero) begin
+                        next_state = WAIT_LATENCY;
+                        next_phase = PH_GAIN;
+                    end else begin
+                        next_state = STAGE_START;
+                        next_phase = PH_W0;
                     end
-                    PH_OFFSET: begin
-                        next_state = DONE;
-                    end
-                endcase
+                end
             end
 
             DONE: begin
@@ -197,6 +228,7 @@ module cal_engine_fsm (
             ld_lms_iters      <= 1'b0;
             ld_weight         <= 1'b0;
             lms_update_en     <= 1'b0;
+            lms_diag_valid    <= 1'b0;
             weight_sel        <= 1'b0;
             g_sel             <= 1'b0;
             o_sel             <= 1'b0;
@@ -226,6 +258,7 @@ module cal_engine_fsm (
             ld_lms_iters      <= 1'b0;
             ld_weight         <= 1'b0;
             lms_update_en     <= 1'b0;
+            lms_diag_valid    <= 1'b0;
             weight_sel        <= 1'b0;
             g_sel             <= 1'b0;
             o_sel             <= 1'b0;
@@ -313,6 +346,12 @@ module cal_engine_fsm (
                     o_sel        <= (next_phase == PH_OFFSET);
                 end
 
+                DIAG_OUT: begin
+                    ld_meas        <= 1'b1;
+                    lms_diag_valid <= 1'b1;
+                    weight_sel     <= (next_phase == PH_W2);
+                end
+
                 DONE: begin
                     busy    <= 1'b0;
                     ld_meas <= 1'b1;
@@ -323,9 +362,11 @@ module cal_engine_fsm (
                 end
             endcase
 
-            // On exiting WRITE_EN, decrement iter_cnt when looping LMS iterations
-            // or reload iter_cnt when advancing from PH_W0 into PH_W2.
-            if (state == WRITE_EN) begin
+            // On exiting WRITE_EN (or DIAG_OUT in diagnostic mode), decrement iter_cnt
+            // when looping LMS iterations or reload iter_cnt when advancing PH_W0 -> PH_W2.
+            if (((state == WRITE_EN) &&
+                 !(cal_mode && lms_diag_mode && ((phase == PH_W0) || (phase == PH_W2)))) ||
+                (state == DIAG_OUT)) begin
                 if (cal_mode && !iter_cnt_zero &&
                     ((phase == PH_W0) || (phase == PH_W2))) begin
                     iter_cnt_en <= 1'b1;

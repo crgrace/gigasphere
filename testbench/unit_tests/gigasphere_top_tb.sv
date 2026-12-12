@@ -32,6 +32,7 @@ module gigasphere_top_tb;
     logic [DATA_W-1:0]         synced_adc_cal [0:NUM_CHANNELS-1];
     logic [0:NUM_STAGES-1]     synced_msb     [0:NUM_CHANNELS-1];
     logic [0:NUM_STAGES-1]     synced_lsb     [0:NUM_CHANNELS-1];
+    logic [NUM_CHANNELS-1:0]   lms_diag_valid;
     logic [NUM_CHANNELS-1:0]   busy;
     logic [NUM_CHANNELS-1:0]   adc_force_refp;
     logic [NUM_CHANNELS-1:0]   adc_force_refn;
@@ -134,6 +135,7 @@ module gigasphere_top_tb;
         .synced_adc_cal      (synced_adc_cal),
         .synced_msb          (synced_msb),
         .synced_lsb          (synced_lsb),
+        .lms_diag_valid      (lms_diag_valid),
         .busy                (busy),
         .adc_force_refp      (adc_force_refp),
         .adc_force_refn      (adc_force_refn),
@@ -433,8 +435,141 @@ module gigasphere_top_tb;
             err_cnt++;
         end
 
+        // 6. LMS Diagnostic Mode over SPI (autonomous streaming of each updated weight)
+        begin
+            logic [23:0] ch0_stream [0:255];
+            logic [23:0] ch1_stream [0:255];
+            int          cnt0, cnt1;
+            logic [23:0] hold0;
+            logic        have_hold0;
+            logic        stop_mon;
+
+            spi_write(13'h101F, 8'h02); // load_calib_defaults = 1
+            spi_write(13'h101F, 8'h00);
+            spi_write(13'h1020, 8'h87); // CAL_1: lms_diag_mode=1, meas_cycles=0, cal_stages=7
+            spi_write(13'h1021, 8'h41); // CAL_2: lms_iters=4 (16/wt), lms_mu_shift=1
+
+            cnt0       = 0;
+            cnt1       = 0;
+            have_hold0 = 1'b0;
+            stop_mon   = 1'b0;
+
+            fork
+                begin
+                    while (!stop_mon) begin
+                        @(posedge clk_adc);
+                        #1;
+                        if (lms_diag_valid[0]) begin
+                            if (cnt0 < 256) ch0_stream[cnt0] = synced_adc_cal[0];
+                            hold0      = synced_adc_cal[0];
+                            have_hold0 = 1'b1;
+                            cnt0++;
+                        end else if (have_hold0 && busy[0]) begin
+                            if (synced_adc_cal[0] !== hold0) begin
+                                $error("FAIL [LMS diag hold]: ch0 changed between steps (%06h vs %06h)",
+                                       synced_adc_cal[0], hold0);
+                                err_cnt++;
+                            end
+                        end
+                        if (lms_diag_valid[1]) begin
+                            if (cnt1 < 256) ch1_stream[cnt1] = synced_adc_cal[1];
+                            cnt1++;
+                        end
+                    end
+                end
+                begin
+                    run_cal_spi(8'h41, 8'h40, 16'h0003);
+                    stop_mon = 1'b1;
+                end
+            join
+
+            // 7 stages * 2 weights * 16 iterations = 224 pulses per channel
+            if ((cnt0 !== 224) || (cnt1 !== 224)) begin
+                $error("FAIL [LMS diag count]: ch0=%0d, ch1=%0d (expected 224)", cnt0, cnt1);
+                err_cnt++;
+            end
+
+            // Last emitted Stage 0 weights (pulses 207=w0, 223=w2) must match SPI readback
+            spi_read24(13'h0000, w0_rd);
+            spi_read24(13'h0080, w2_rd);
+            if ((ch0_stream[207] !== w0_rd) || (ch0_stream[223] !== w2_rd)) begin
+                $error("FAIL [LMS diag final]: stream w0/w2=%06h/%06h != SPI %06h/%06h",
+                       ch0_stream[207], ch0_stream[223], w0_rd, w2_rd);
+                err_cnt++;
+            end
+
+            // Turn off diag mode and confirm calibrated output resumes cleanly
+            spi_write(13'h1020, 8'h07);
+            spi_write(13'h101F, 8'h00);
+            measure_max_inl(0, prop_err0, slope0);
+            $display("LMS diagnostic streaming: %0d/%0d pulses, post-diag INL=%0.3f LSBs",
+                     cnt0, cnt1, prop_err0);
+            if (prop_err0 >= 0.5) begin
+                $error("FAIL [LMS diag INL]: ch0 INL=%0.3f >= 0.5 LSB", prop_err0);
+                err_cnt++;
+            end
+        end
+
+        // 7. Raw-decision output mux (ADC_1[7:6]) & manual stage-force decode (FORCE_0)
+        // Verify FORCE_0[4:0] one-hot decode on adc_calibrate_stage[0][0:6]
+        spi_write(13'h102C, 8'h01); // extern_force_enable=1, stage=0
+        #1;
+        if (adc_calibrate_stage[0] !== 7'b100_0000) begin
+            $error("FAIL [FORCE_0 st0]: got %b, expected 1000000", adc_calibrate_stage[0]);
+            err_cnt++;
+        end
+        spi_write(13'h102C, 8'h0D); // extern_force_enable=1, stage=3 (3<<2 | 1 = 0x0D)
+        #1;
+        if (adc_calibrate_stage[0] !== 7'b000_1000) begin
+            $error("FAIL [FORCE_0 st3]: got %b, expected 0001000", adc_calibrate_stage[0]);
+            err_cnt++;
+        end
+        spi_write(13'h102C, 8'h1D); // extern_force_enable=1, stage=7 -> all zero
+        #1;
+        if (adc_calibrate_stage[0] !== 7'b000_0000) begin
+            $error("FAIL [FORCE_0 st7]: got %b, expected 0000000", adc_calibrate_stage[0]);
+            err_cnt++;
+        end
+
+        // Force Stage 0 decision to 2'b10 (force_msb=1, force_lsb=0) and verify raw mux readout
+        spi_write(13'h102C, 8'h01); // FORCE_0: force stage 0
+        spi_write(13'h102D, 8'h10); // FORCE_1: extern_force_msb=1
+        spi_write(13'h102E, 8'h00); // FORCE_2: extern_force_lsb=0
+        repeat (24) @(posedge clk_adc);
+
+        spi_write(13'h1009, 8'h80); // ADC_1[7:6] = 2'b10 -> synced_lsb
+        repeat (4) @(posedge clk_adc);
+        #1;
+        if ((synced_adc_cal[0] !== {6'b0, synced_lsb[0]}) || (synced_adc_cal[0][17] !== 1'b0)) begin
+            $error("FAIL [raw mux LSB]: out=%06h, exp={6'b0,%05h}", synced_adc_cal[0], synced_lsb[0]);
+            err_cnt++;
+        end
+
+        spi_write(13'h1009, 8'hC0); // ADC_1[7:6] = 2'b11 -> synced_msb
+        repeat (4) @(posedge clk_adc);
+        #1;
+        if ((synced_adc_cal[0] !== {6'b0, synced_msb[0]}) || (synced_adc_cal[0][17] !== 1'b1)) begin
+            $error("FAIL [raw mux MSB]: out=%06h, exp={6'b0,%05h}", synced_adc_cal[0], synced_msb[0]);
+            err_cnt++;
+        end
+
+        // Restore normal calibrated output and verify readout
+        spi_write(13'h1009, 8'h00);
+        spi_write(13'h102C, 8'h00);
+        spi_write(13'h102D, 8'h00);
+        vid_in = 0.5 * VREFD;
+        vip_r  = VCMO + vid_in / 2.0;
+        vin_r  = VCMO - vid_in / 2.0;
+        repeat (24) @(posedge clk_adc);
+        #1;
+        if ($signed(synced_adc_cal[0]) <= 0) begin
+            $error("FAIL [raw mux restore]: expected positive calibrated code, got 0x%06h",
+                   synced_adc_cal[0]);
+            err_cnt++;
+        end
+
         if (err_cnt == 0) begin
-            $display("gigasphere_top_tb: 16-ch SPI + core-writeable regfile + LMS + direct-avg passed.");
+            $display("gigasphere_top_tb: 16-ch SPI + core-writeable regfile + LMS + diag + raw mux passed.");
             $display("TEST_PASSED");
         end else begin
             $display("TEST_FAILED: %0d errors", err_cnt);

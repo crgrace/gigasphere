@@ -39,6 +39,7 @@ module gigasphere_crv_tb;
     logic [DATA_W-1:0]         synced_adc_cal [0:NUM_CHANNELS-1];
     logic [0:NUM_STAGES-1]     synced_msb     [0:NUM_CHANNELS-1];
     logic [0:NUM_STAGES-1]     synced_lsb     [0:NUM_CHANNELS-1];
+    logic [NUM_CHANNELS-1:0]   lms_diag_valid;
     logic [NUM_CHANNELS-1:0]   busy;
     logic [NUM_CHANNELS-1:0]   adc_force_refp;
     logic [NUM_CHANNELS-1:0]   adc_force_refn;
@@ -141,6 +142,7 @@ module gigasphere_crv_tb;
         .synced_adc_cal      (synced_adc_cal),
         .synced_msb          (synced_msb),
         .synced_lsb          (synced_lsb),
+        .lms_diag_valid      (lms_diag_valid),
         .busy                (busy),
         .adc_force_refp      (adc_force_refp),
         .adc_force_refn      (adc_force_refn),

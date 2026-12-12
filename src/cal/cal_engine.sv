@@ -28,6 +28,7 @@ module cal_engine #(
     output logic                      g_sel,           // 1: write gain measurement
     output logic                      o_sel,           // 1: write offset measurement
     output logic                      write,           // Write strobe to CL regfile
+    output logic                      lms_diag_valid,  // 1-cycle strobe when diag weight emitted
     input  logic [DATA_WIDTH-1:0]     adc_output,      // Measured ADC data word
     input  logic [DATA_WIDTH-1:0]     current_weight,  // Current weight for LMS update
     input  logic [MEAS_CYCLES_W-1:0]  meas_cycles,     // Log2 averaging cycles
@@ -35,6 +36,7 @@ module cal_engine #(
     input  logic                      calibrate,       // Active-high calibrate command
     input  logic                      cal_mode,        // 0: direct avg, 1: LMS
     input  logic                      lms_sign_only,   // 0: sign*mag, 1: sign-only
+    input  logic                      lms_diag_mode,   // 1: pause 1 cycle to stream LMS weights
     input  logic [LMS_MU_W-1:0]       lms_mu_shift,    // Log2 inverse LMS step size
     input  logic [LMS_ITER_W-1:0]     lms_iters,       // Log2 LMS iterations
     input  logic                      clk,             // Calibration engine clock
@@ -94,6 +96,7 @@ module cal_engine #(
         .ld_lms_iters      (ld_lms_iters),
         .ld_weight         (ld_weight),
         .lms_update_en     (lms_update_en),
+        .lms_diag_valid    (lms_diag_valid),
         .weight_sel        (weight_sel),
         .g_sel             (g_sel),
         .o_sel             (o_sel),
@@ -104,6 +107,7 @@ module cal_engine #(
         .write             (write),
         .calibrate         (calibrate),
         .cal_mode          (cal_mode),
+        .lms_diag_mode     (lms_diag_mode),
         .latency_cnt_max   (latency_cnt_max),
         .stage_cnt_zero    (stage_cnt_zero),
         .cycle_cnt_zero    (cycle_cnt_zero),

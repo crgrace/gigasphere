@@ -33,6 +33,7 @@ module cal_engine_fsm_tb;
     logic       ld_lms_iters;
     logic       ld_weight;
     logic       lms_update_en;
+    logic       lms_diag_valid;
     logic       weight_sel;
     logic       g_sel;
     logic       o_sel;
@@ -44,6 +45,7 @@ module cal_engine_fsm_tb;
 
     logic calibrate       = 1'b0;
     logic cal_mode        = 1'b0;
+    logic lms_diag_mode   = 1'b0;
     logic latency_cnt_max = 1'b0;
     logic stage_cnt_zero  = 1'b0;
     logic cycle_cnt_zero  = 1'b0;
@@ -69,6 +71,7 @@ module cal_engine_fsm_tb;
         .ld_lms_iters      (ld_lms_iters),
         .ld_weight         (ld_weight),
         .lms_update_en     (lms_update_en),
+        .lms_diag_valid    (lms_diag_valid),
         .weight_sel        (weight_sel),
         .g_sel             (g_sel),
         .o_sel             (o_sel),
@@ -79,6 +82,7 @@ module cal_engine_fsm_tb;
         .write             (write),
         .calibrate         (calibrate),
         .cal_mode          (cal_mode),
+        .lms_diag_mode     (lms_diag_mode),
         .latency_cnt_max   (latency_cnt_max),
         .stage_cnt_zero    (stage_cnt_zero),
         .cycle_cnt_zero    (cycle_cnt_zero),
@@ -310,8 +314,78 @@ module cal_engine_fsm_tb;
         cal_mode  = 1'b0;
         tick(); // IDLE
 
+        // Case D: LMS diagnostic streaming mode (cal_mode = 1, lms_diag_mode = 1)
+        cal_mode        = 1'b1;
+        lms_diag_mode   = 1'b1;
+        stage_cnt_zero  = 1'b0;
+        latency_cnt_max = 1'b1;
+        cycle_cnt_zero  = 1'b1;
+        iter_cnt_zero   = 1'b0;
+        calibrate       = 1'b1;
+
+        tick(); // INIT_ADC
+        tick(); // LOAD_CFG
+        tick(); // STAGE_START
+
+        // PH_W0 iteration 1 -> DIAG_OUT -> WAIT_LATENCY (PH_W0, iter 2)
+        tick(); // WAIT_LATENCY sub=0
+        tick(); // MEASURE sub=0
+        tick(); // WAIT_LATENCY sub=1
+        tick(); // MEASURE sub=1
+        tick(); // WRITE_LD
+        tick(); // WRITE_EN
+        check("D_W0_it1_en_diag0",   {1'b0, lms_diag_valid}, 2'b00);
+        check("D_W0_it1_en_iter0",   {1'b0, iter_cnt_en},    2'b00);
+        tick(); // DIAG_OUT
+        check("D_W0_it1_diag_vld",   {1'b0, lms_diag_valid}, 2'b01);
+        check("D_W0_it1_diag_wr0",   {1'b0, write},          2'b00);
+        check("D_W0_it1_diag_wsel",  {1'b0, weight_sel},     2'b00);
+        tick(); // WAIT_LATENCY (loop back PH_W0, iter_cnt_en pulses)
+        check("D_W0_it2_diag_0",     {1'b0, lms_diag_valid}, 2'b00);
+        check("D_W0_it2_iter_en",    {1'b0, iter_cnt_en},    2'b01);
+
+        // PH_W0 iteration 2 -> DIAG_OUT -> WAIT_LATENCY (PH_W2, ld_lms_iters pulses)
+        iter_cnt_zero = 1'b1;
+        tick(); // MEASURE sub=0
+        tick(); // WAIT_LATENCY sub=1
+        tick(); // MEASURE sub=1
+        tick(); // WRITE_LD
+        tick(); // WRITE_EN
+        tick(); // DIAG_OUT (PH_W0 final iter)
+        check("D_W0_it2_diag_vld",   {1'b0, lms_diag_valid}, 2'b01);
+        tick(); // WAIT_LATENCY (PH_W2 iter 1)
+        check("D_W2_it1_caldac",     {1'b0, caldac_ctrl},    2'b01);
+        check("D_W2_it1_ld_lms",     {1'b0, ld_lms_iters},   2'b01);
+
+        // PH_W2 iteration 1 -> DIAG_OUT -> PH_GAIN (no DIAG_OUT on PH_GAIN/PH_OFFSET)
+        stage_cnt_zero = 1'b1;
+        tick(); // MEASURE sub=0
+        tick(); // WAIT_LATENCY sub=1
+        tick(); // MEASURE sub=1
+        tick(); // WRITE_LD
+        tick(); // WRITE_EN
+        tick(); // DIAG_OUT (PH_W2)
+        check("D_W2_it1_diag_vld",   {1'b0, lms_diag_valid}, 2'b01);
+        check("D_W2_it1_diag_wsel",  {1'b0, weight_sel},     2'b01);
+        tick(); check("D_G_WL_force_refp", {1'b0, force_refp},     2'b01);
+        tick(); // MEASURE (PH_GAIN)
+        tick(); // WRITE_LD (PH_GAIN)
+        tick(); // WRITE_EN (PH_GAIN)
+        tick(); check("D_O_WL_force_cm",   {1'b0, force_cm},       2'b01);
+        check("D_G_no_diag",               {1'b0, lms_diag_valid}, 2'b00);
+        tick(); // MEASURE (PH_OFFSET)
+        tick(); // WRITE_LD (PH_OFFSET)
+        tick(); // WRITE_EN (PH_OFFSET)
+        tick(); check("D_DONE_busy",       {1'b0, busy},           2'b00);
+        check("D_O_no_diag",               {1'b0, lms_diag_valid}, 2'b00);
+
+        calibrate     = 1'b0;
+        cal_mode      = 1'b0;
+        lms_diag_mode = 1'b0;
+        tick(); // IDLE
+
         if (err_cnt == 0) begin
-            $display("cal_engine_fsm_tb: simplified 9-state FSM (direct + LMS) checks passed.");
+            $display("cal_engine_fsm_tb: simplified 10-state FSM (direct + LMS + diag) checks passed.");
             $display("TEST_PASSED");
         end else begin
             $display("TEST_FAILED: %0d errors", err_cnt);
