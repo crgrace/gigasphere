@@ -319,15 +319,24 @@ All addresses extend the existing **13-bit flat host map** (`EXT_ADDR_W = 13`, M
 | :--- | :---: | :---: | :---: | :--- |
 | **`ADC_1`** | `9` (`8'h09`) | `13'h1009` | `8'h00` | `[7:6]` `adc_output_select` (`00/01`: calibrated/diag; `10`: raw `synced_lsb`; `11`: raw `synced_msb`), `[5]` `adc_test_mode`, `[4]` `adc_sync_mode`, `[2]` `adc_disable_gb`, `[1:0]` `adc_pd` *(existing)* |
 | **`CAL_0`** | `31` (`8'h1F`) | `13'h101F` | `8'h00` | `[7]` `lms_sign_only`, `[6]` `cal_mode` (`0`: Avg, `1`: LMS), `[5]` `edge_select`, `[4]` `test_correction_logic`, `[3]` `adc_output_format`, `[2]` `load_config_defaults`, `[1]` `load_calib_defaults`, `[0]` `calibrate` *(existing)* |
-| **`CAL_1`** | `32` (`8'h20`) | `13'h1020` | `8'h7F` | `[7]` `lms_diag_mode` (`1`: stream each LMS step to `synced_adc_cal`), `[6:3]` `meas_cycles`, `[2:0]` `cal_stages` *(existing)* |
+| **`CAL_1`** | `32` (`8'h20`) | `13'h1020` | `8'h7F` | `[7]` `lms_diag_mode` (`1`: stream each LMS step to `synced_adc_cal`), `[6:3]` `meas_cycles`, `[2:0]` `cal_stages[2:0]` *(combined with `CAL_8[7]` to support `0..8` stages)* |
 | **`CAL_2`** | `33` (`8'h21`) | `13'h1021` | `8'h00` | `[7:4]` `lms_iters`, `[3:0]` `lms_mu_shift` *(existing)* |
 | **`CAL_CH_EN_LO/HI`** | `34..35` | `13'h1022..1023` | `8'hFF, 8'hFF` | Per-channel calibration enable mask `[15:0]` *(existing)* |
-| **`CAL_5`** *(New)* | `36` (`8'h24`) | `13'h1024` | `8'h00` | `[0]` `nl_cal_en` (`1`: run Phase B + ML LUT in cal), `[1]` `nl_corr_en` (`1`: enable parallel NL correction in `correction_logic`), `[2]` `nl_shared_mode` (`0`: per-stage `3..0`, `1`: shared Stage 0), `[3]` `nl_lut_3term_en` (`0`: `c3,c5` only, `1`: `c3,c5,c7`), `[5:4]` `nl_num_stages` (`0..3` $\to$ Stages `0..N`, default `3` = 4 stages when enabled), `[7]` `nl_load_lut_defaults` (reload SPICE-trained LUT) |
-| **`CAL_6`** *(New)* | `37` (`8'h25`) | `13'h1025` | `8'h57` | `[7:4]` `nl_iters` (A/B bootstrap passes per stage, default `5`), `[3:0]` `nl_mu_shift` ($\mu_{\text{NL}} = 1 - 2^{-\text{shift}}$; `0`: `0.5`, `3`: `0.875`; default `7` / custom encoding `0.875`) |
+| **`CAL_5`** *(New)* | `36` (`8'h24`) | `13'h1024` | `8'h00` | `[0]` `nl_cal_en` (`1`: run Phase B + ML LUT in cal), `[1]` `nl_corr_en` (`1`: enable parallel NL correction), `[2]` `nl_shared_mode` (`0`: per-stage, `1`: shared Stage 0), `[3]` `nl_lut_3term_en` (`0`: `c3,c5`, `1`: `c3,c5,c7`), `[5:4]` `nl_num_stages[1:0]` (`00`: 0/off, `01`: 1 [Stg 0], `10`: 2 [Stg 0..1], `11`: 3 [Stg 0..2]), `[7]` `nl_load_lut_defaults` |
+| **`CAL_6`** *(New)* | `37` (`8'h25`) | `13'h1025` | `8'h57` | `[7:4]` `nl_iters` (A/B bootstrap passes per stage, default `5`), `[3:0]` `nl_mu_shift` ($\mu_{\text{NL}} = 1 - 2^{-\text{shift}}$; default `0.875`) |
 | **`CAL_7`** *(New)* | `38` (`8'h26`) | `13'h1026` | `8'h20` | `[7:0]` `nl_rho_clamp_hi[11:4]` (upper safety clamp on $\rho_s$ to prevent divergence; default `8'h20` $\approx 0.031$) |
-| **`CAL_8`** *(New)* | `39` (`8'h27`) | `13'h1027` | `8'h0F` | `[3:0]` `nl_override_en[3:0]` (per-stage mask `1`: freeze `c3/c5/c7[s]` from SPI instead of updating via Phase B, for bench testing manual coefficients) |
+| **`CAL_8`** *(New)* | `39` (`8'h27`) | `13'h1027` | `8'h7F` | `[3:0]` `nl_override_en[3:0]` (`1`: freeze SPI NL coeffs during cal), `[6:4]` `nl_corr_stage_en[2:0]` (post-cal per-stage ablation mask, default `3'b111`), `[7]` `cal_stages[3]` (MSB extending `cal_stages` to `0..8`) |
+| **`CAL_9`** *(New)* | `40` (`8'h28`) | `13'h1028` | `8'h08` | `[5:0]` `cal_settle_cycles[5:0]` (latency wait in 4-cycle units: `16..256` cycles, default `8` = `32` cycles), `[6]` `sw_cal_reset` (W1P soft reset of `cal_engine`), `[7]` `cal_abort` (W1P abort to `IDLE`) |
+| **`SPARE`** *(New)* | `43` (`8'h2B`) | `13'h102B` | `8'h00` | `[0]` `test_ota_en`, `[1]` `test_buf_en`, `[2]` `dither_en`, `[5:3]` `th_dith_en[2:0]`, `[6]` `tpdf_dith_en`, `[7]` `readout_test_mode` (inject test pattern on `synced_adc_cal`) |
 | **`FORCE_0..2`** | `44..46` | `13'h102C..102E` | `8'h00` | `[0]` `extern_force_enable`, `[4:2]` `extern_stage_select` (`0..6`), `[5]` `extern_force_refp`; `FORCE_1/2`: `refn`, `cm`, `msb`, `lsb`, `caldac_ctrl`, `clear_regs` *(existing)* |
-| **`MONITOR`** | `47` (`8'h2F`) | `13'h102F` | `8'h00` | `[7:5]` `imonitor_select`, `[4:2]` `vmonitor_select`, `[1]` `imonitor_enable`, `[0]` `vmonitor_enable`; **add in SPARE (`13'h102B`):** `test_ota_en`, `test_buf_en` |
+| **`MONITOR`** | `47` (`8'h2F`) | `13'h102F` | `8'h00` | `[7:5]` `imonitor_select`, `[4:2]` `vmonitor_select`, `[1]` `imonitor_enable`, `[0]` `vmonitor_enable` *(existing)* |
+| **`STEP_CTRL`** *(New)* | `56` (`8'h38`) | `13'h1038` | `8'h00` | `[0]` `cal_step_mode` (`1`: pause after every averaged measurement), `[1]` `cal_step_go` (W1P advance one step), `[2]` `snap_trig` (W1P atomic snapshot of ADC + raw MSBs/LSBs), `[3]` `snap_stride_en` (`1`: enable hardware-timed FIFO capture), `[4]` `snap_fifo_clr` (W1P flush FIFO & sticky overrun) |
+| **`DIAG_SEL`** *(New)* | `57` (`8'h39`) | `13'h1039` | `8'h00` | `[3:0]` `diag_ch_sel[3:0]` (selects channel `0..15` for step/snap/telemetry readout), `[7:4]` `spi_avg_log2[3:0]` (`0..8`: average `2^k` consecutive samples into `SNAP_ADC` for DC sweeps) |
+| **`SNAP_STRIDE_LO/HI`** *(New)* | `58..59` | `13'h103A..103B` | `8'hE8, 8'h03` | 16-bit decimation stride `N = 1..65535` (default `1000` $\to$ crystal-locked `100.000 kS/s` at `100 MS/s`) |
+| **`STEP_STATUS`** *(New)* | `60` (`8'h3C`) | `13'h103C` | RO | `[0]` `cal_step_paused`, `[1]` `snap_ready` (FIFO non-empty), `[2]` `snap_overrun` (W1C), `[7:3]` `snap_fifo_level[4:0]` (`0..16`) |
+| **`STEP_META`** *(New)* | `61` (`8'h3D`) | `13'h103D` | RO | `{phase[1:0], sub_step, weight_sel, is_nl_phase_b, current_stage[2:0]}` identifying paused measurement |
+| **`SPI_SCRATCH`** *(New)* | `62` (`8'h3E`) | `13'h103E` | `8'hA5` | General-purpose R/W SPI loopback verification byte |
+| **`CHIP_ID_REV`** *(New)* | `63` (`8'h3F`) | `13'h103F` | `8'h11` | Hardwired RO silicon ID & RTL revision (`{chip_id[3:0], rev[3:0]}`) |
 
 ### 6.2 Shared 16-Entry PWL ML LUT Bank (`addr[12] == 1`, `8'h80..8'hFF`)
 
@@ -345,29 +354,57 @@ Host R/W over SPI at any time when `busy == 0`; `CAL_5[7]` restores SPICE-traine
 | :--- | :---: | :---: | :--- |
 | **`STATUS_BUSY_LO/HI`** | `13'h1040..1041` | RO | Live `core_busy[15:0]` *(existing)* |
 | **`STATUS_DONE_LO/HI`** | `13'h1042..1043` | W1C | Sticky `cal_done[15:0]` *(existing)* |
-| **`STATUS_OVF_LO/HI`** | `13'h1044..1045` | W1C | Sticky `overflow_sticky[15:0]` *(existing)* |
+| **`STATUS_OVF_LO/HI`** | `13'h1044..1045` | W1C | Sticky `overflow_sticky[15:0]` (positive clamp) *(existing)* |
 | **`STATUS_NL_DONE_LO/HI`** *(New)* | `13'h1046..1047` | W1C | Sticky `nl_cal_done[15:0]` confirming Phase B completed cleanly |
-| **`STATUS_NL_SAT_LO/HI`** *(New)* | `13'h1048..1049` | W1C | Sticky `nl_rho_sat[15:0]` flagging if any stage hit `nl_rho_clamp_hi` (divergence / clipping alert) |
+| **`STATUS_NL_SAT_LO/HI`** *(New)* | `13'h1048..1049` | W1C | Sticky `nl_rho_sat[15:0]` flagging any stage hitting `nl_rho_clamp_hi` |
+| **`STATUS_UNF_LO/HI`** *(New)* | `13'h104A..104B` | W1C | Sticky `underflow_sticky[15:0]` (negative clamp; isolates `VCMI/VCMO` drift) |
+| **`CAL_CYC_CNT_LO/HI`** *(New)* | `13'h104C..104D` | RO | Exact 16-bit cycle count (`clk2 / 16` or scaled) of last calibration run on `diag_ch_sel` |
+| **`STEP_MEAS[23:0]`** *(New)* | `13'h1050..1052` | RO | Averaged 24-bit accumulator result (`acc >> meas_cycles`) held at `STEP_PAUSE` |
+| **`SNAP_ADC[23:0]`** *(New)* | `13'h1053..1055` | RO (Pop) | Captured 24-bit ADC word for `diag_ch_sel` (pops 16-deep FIFO on byte-2 read in stride mode) |
+| **`SNAP_MSB[17:0]`** *(New)* | `13'h1056..1058` | RO | Atomic snapshot of raw `synced_msb[diag_ch_sel][0:17]` (`6` zero MSB pad bits) |
+| **`SNAP_LSB[17:0]`** *(New)* | `13'h1059..105B` | RO | Atomic snapshot of raw `synced_lsb[diag_ch_sel][0:17]` (`6` zero MSB pad bits) |
+| **`FINAL_LMS_ERR[23:0]`** *(New)* | `13'h105C..105E` | RO | Last LMS residual `err_word` from final weight iteration (`diag_ch_sel`) |
+| **`FINAL_DRHO_ERR[7:0]`** *(New)* | `13'h105F` | RO | Last signed Phase-B residual `d_rho` (`diag_ch_sel`) confirming NL convergence |
 | **`CH_STATUS[0..15]`** | `13'h1060..106F` | RO | `{overflow, done, busy, nl_sat, nl_done, current_stage[2:0]}` |
-| **`lms_diag_valid` + `synced_adc_cal`** | Primary pins | Stream | When `CAL_1[7]=1`, streams every 24-bit LMS weight update step (`w0/w2`) directly to primary output before taking the next step *(existing)* |
+| **`DIAG_MIN_CODE[23:0]`** *(New)* | `13'h1070..1072` | RO | Latched minimum ADC code observed on `diag_ch_sel` since clear |
+| **`DIAG_MAX_CODE[23:0]`** *(New)* | `13'h1073..1075` | RO | Latched maximum ADC code observed on `diag_ch_sel` since clear |
+| **`STAGE_D00_SEEN[17:0]`** *(New)* | `13'h1076..1078` | RO | Sticky per-stage flag: `2'b00` code observed during capture (`diag_ch_sel`) |
+| **`STAGE_D01_SEEN[17:0]`** *(New)* | `13'h1079..107B` | RO | Sticky per-stage flag: `2'b01` code observed during capture (`diag_ch_sel`) |
+| **`STAGE_D10_SEEN[17:0]`** *(New)* | `13'h107C..107E` | RO | Sticky per-stage flag: `2'b10` code observed during capture (`diag_ch_sel`) |
+| **`DIAG_CTRL_CLR`** *(New)* | `13'h107F` | W1P | Clears `DIAG_MIN_CODE`, `DIAG_MAX_CODE`, and `STAGE_D00/D01/D10_SEEN` |
+| **`lms_diag_valid` + `synced_adc_cal`** | Primary pins | Stream | When `CAL_1[7]=1`, streams every 24-bit LMS weight update step (`w0/w2`) directly to primary output *(existing)* |
 | **Per-Ch Weights & Gain/Off** | `addr[12]=0`, `slot 0..17, 31` | R/W | 24-bit `w0[ch][s]`, `w2[ch][s]`, `adc_gain[ch]`, `adc_offset[ch]` *(existing)* |
-| **Per-Ch NL Coeff & $\rho_s$ (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=0` | R/W | 24-bit word `{c5[11:0], c3[11:0]}` for channel `ch`, stage `s` |
-| **Per-Ch `c7` & Measured $\rho_s$ (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=1` | R/W | 24-bit word `{rho_meas[11:0], c7[11:0]}` — direct bench visibility into each stage's measured gain drop! |
+| **Per-Ch NL Coeff (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=0` | R/W | 24-bit word `{c5[11:0], c3[11:0]}` for channel `ch`, stage `s` |
+| **Per-Ch `c7` & $\rho_s$ (`s=0..3`)** *(New)* | `addr[12]=0`, `slot = 5'h18 + s`, `wsel=1` | R/W | 24-bit word `{rho_meas[11:0], c7[11:0]}` — direct bench visibility into each stage's gain drop |
+
+### 6.4 SPI Single-Step Sequencer & LVDS-Free Verification Engine
+
+To enable **100% chip characterization over SPI alone** if the high-speed LVDS link has bring-up issues, two shared lightweight engines (`< 1,200` GE + `~550` FFs across all 16 channels) are included in `regfile` / `cal_engine`:
+
+1. **SPI Single-Step Calibration Sequencer (`cal_step_mode = 1`):**
+   - Adds one pause state (`STEP_PAUSE`) in `cal_engine_fsm` immediately after `MEASURE` finishes averaging `2^meas_cycles` samples for **one single stimulus** (works identically for Direct Avg `01/00/10`, LMS iterations, Phase B `force_cm`, `PH_GAIN`, and `PH_OFFSET`).
+   - Latches `acc >> meas_cycles` into `STEP_MEAS[23:0]` and tags `{phase, sub_step, weight_sel, is_nl_phase_b, stage}` into `STEP_META`, then asserts `STEP_STATUS[0] = 1` (`cal_step_paused`).
+   - Host reads `STEP_MEAS` over SPI, verifies the analog residue jump, and writes `STEP_CTRL[1] = 1` (`cal_step_go`) to advance to the next single measurement (or clears `cal_step_mode = 0` mid-run to let calibration complete autonomously).
+2. **Hardware-Timed Undersampled SPI Capture (`SNAP_STRIDE` + 16×24b FIFO):**
+   - Software-polled SPI reads suffer variable host jitter, corrupting sine-wave FFTs. Instead, while the ADC runs at full **`100 MS/s`**, a shared hardware decimation counter captures **every $N$-th sample** (`SNAP_STRIDE[15:0]`, e.g., `N = 1000` $\to$ crystal-locked `100.000 kS/s`) on `diag_ch_sel` into a **16-deep × 24-bit FIFO** (`SNAP_ADC[23:0]`).
+   - With zero software jitter, a `5–10 MHz` SPI master bursts continuous `100 kS/s` undersampled data (`16,384` samples in `0.16 s`) — enabling **full-speed `100 MS/s` coherent dynamic FFTs (`SNDR/SFDR/ENOB`), DC INL sweeps, and code-density DNL histograms with zero LVDS**.
+   - Additionally, `snap_trig` captures an **atomic same-cycle snapshot** of `SNAP_ADC[23:0]`, `SNAP_MSB[17:0]`, and `SNAP_LSB[17:0]` so `correction_logic` math can be verified bit-for-bit against off-chip reconstruction.
 
 ---
 
 ## 7. Operating Modes & Fallback Matrix
 
-Because nonlinear calibration and correction sit cleanly behind independent enables (`nl_cal_en`, `nl_corr_en`, `ADC_1[7:6]`), every legacy and diagnostic fallback remains bit-exact and risk-free:
+Because nonlinear calibration, dither, and SPI step/capture sit behind independent enables (`nl_cal_en`, `nl_corr_en`, `ADC_1[7:6]`, `STEP_CTRL`), every legacy and diagnostic fallback remains bit-exact and risk-free:
 
-| Mode | Description / When to Use | Exact SPI Settings (`CAL_0`, `CAL_1`, `CAL_5`, `ADC_1`) |
+| Mode | Description / When to Use | Exact SPI Settings (`CAL_0`, `CAL_1`, `CAL_5`, `CAL_8`, `STEP_CTRL`) |
 | :--- | :--- | :--- |
 | **1. No Calibration** *(Reset Power-On)* | Uses ideal radix-1.9 weights (`def_w2`, `w0 = -def_w2`), NL bypassed | `CAL_0=8'h00`, `CAL_5=8'h00`, `ADC_1=8'h00` (`CAL_0[1]=1->0` reloads defaults) |
-| **2. Raw Decisions + Manual Force** *(Hardware Fallback)* | Bypasses all digital calibration/correction if weights or `cal_engine` fail; streams raw `synced_msb` / `synced_lsb` for off-chip reconstruction | `ADC_1[7:6]=2'b10` (`lsb`) or `2'b11` (`msb`); optional `FORCE_0..2` for manual bench stepping |
-| **3. Linear Direct Averaging** | Classic `2^meas_cycles` deterministic averaging (`PH_W0`, `PH_W2`, `PH_GAIN`, `PH_OFFSET`); clears old weights and re-calibrates linearly | `CAL_0=8'h01` (`cal_mode=0`), `CAL_1={1'b0, meas_cycles, 3'd7}`, `CAL_5=8'h00` |
-| **4. Linear LMS (Proportional or Sign-Only)** | Iterative LMS refinement from existing weights; ideal for low-disruption background re-tracking (`CAL_1[7]=1` streams every step on `synced_adc_cal`) | `CAL_0=8'h41` (Prop) or `8'hC1` (Sign-only), `CAL_2={iters, mu_shift}`, `CAL_5=8'h00` |
-| **5. Linear Cal + Manual Off-Chip NL Coeffs** | Run Linear Avg/LMS (`nl_cal_en=0`), write bench-fitted `(c3,c5,c7)` via SPI slots `5'h18..5'h1B`, enable `nl_corr_en=1` (tests NL datapath & custom curves independent of Phase B!) | `CAL_5=8'h02` (`nl_cal_en=0, nl_corr_en=1`), `CAL_8=8'h0F`, `CAL_0=8'h01` or `8'h41` |
-| **6. Full On-Chip ML-Bootstrapped NL Cal** *(Primary Experimental Mode)* | Runs per-stage (or shared Stage-0) A/B bootstrapping with 16-entry SPICE/silicon-trained PWL ML LUT + parallel 8-bit NL correction across Stages `0..3` | `CAL_5=8'h0B` (3-term per-stage) or `8'h03` (2-term), `CAL_6=8'h57`, `CAL_0=8'h01` or `8'h41` |
+| **2. Raw Decisions + Manual Force** *(Hardware Fallback)* | Bypasses digital calibration/correction; streams raw `synced_msb`/`synced_lsb` (or reads atomically via `SNAP_MSB/LSB`) | `ADC_1[7:6]=2'b10` (`lsb`) or `2'b11` (`msb`); optional `FORCE_0..2` |
+| **3. Linear Direct Averaging** | Deterministic `2^meas_cycles` averaging (`0..8` stages); clears old weights and re-calibrates linearly | `CAL_0=8'h01`, `CAL_1={1'b0, meas_cycles, cal_stages[2:0]}`, `CAL_8[7]=cal_stages[3]`, `CAL_5=8'h00` |
+| **4. Linear LMS (Proportional or Sign-Only)** | Iterative LMS from existing weights (`CAL_1[7]=1` streams every step on `synced_adc_cal`) | `CAL_0=8'h41` (Prop) or `8'hC1` (Sign-only), `CAL_2={iters, mu_shift}`, `CAL_5=8'h00` |
+| **5. Linear Cal + Manual Off-Chip NL Coeffs** | Run Linear Avg/LMS (`nl_cal_en=0`), write bench-fitted `(c3,c5,c7)` via SPI slots `5'h18..5'h1B`, enable `nl_corr_en=1` | `CAL_5=8'h32` (`nl_num_stages=3`, `nl_corr_en=1`), `CAL_8=8'h7F`, `CAL_0=8'h01` or `8'h41` |
+| **6. Full On-Chip ML-Bootstrapped NL Cal** *(Primary Experimental Mode)* | Per-stage (or shared) A/B bootstrapping with 16-entry PWL ML LUT + parallel 8-bit NL correction across Stages `0..2` (`0..3`) | `CAL_5=8'h3B` (3-term, 3 stages), `CAL_6=8'h57`, `CAL_0=8'h01` or `8'h41` |
+| **7. LVDS-Free SPI Bring-Up & Step Sequencer** | Step calibration 1 averaged measurement at a time (`STEP_MEAS`), check `STAGE_D00/D01/D10_SEEN`, and stream `100 MS/s` undersampled data via `SNAP_ADC` FIFO | `STEP_CTRL=8'h01` (`cal_step_mode=1`, pulse `bit[1]` to step); `DIAG_SEL=ch`, `SNAP_STRIDE=1000`, `STEP_CTRL=8'h08` (`snap_stride_en=1`) |
 
 ---
 
