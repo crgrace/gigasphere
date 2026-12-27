@@ -27,6 +27,13 @@ module gigasphere_dig_top #(
     // Dual-mode nonlinear calibration status & Sigma-Delta DAC outputs
     output logic                      sd_dac_bit,
     output logic                      sd_cal_active,
+    output logic                      sd_dac_ovf_warn,
+    output logic                      sd_sw_refp_p,
+    output logic                      sd_sw_refn_p,
+    output logic                      sd_sw_refp_n,
+    output logic                      sd_sw_refn_n,
+    output logic                      sd_sw_rz_cm,
+    output logic                      sd_sw_mcal_en,
     output logic                      nl_busy,
     output logic                      nl_done,
     output logic                      nl_sat_warn,
@@ -53,7 +60,7 @@ module gigasphere_dig_top #(
 
     `include "config_word_defs.sv"
 
-    logic [7:0]            config_bits [0:55];
+    logic [7:0]            config_bits [0:59];
     logic [DATA_WIDTH-1:0] w0 [0:NUM_CHANNELS-1][0:NUM_STAGES-1];
     logic [DATA_WIDTH-1:0] w2 [0:NUM_CHANNELS-1][0:NUM_STAGES-1];
 
@@ -75,9 +82,18 @@ module gigasphere_dig_top #(
     logic               nl_cal_mode;       // 0: PWL OTA NL cal, 1: Sigma-Delta DAC Legendre/LUT
     logic               nl_cal_en;         // 1: enable nonlinear calibration
     logic               nl_cal_start;      // 1: start selected nonlinear cal
+    logic               nl_cal_both;       // 1: cascade Mode 0 PWL -> Mode 1 Sigma-Delta LUT
     logic [3:0]         sd_n_steps_log2;   // Mode 1 ramp steps (2^k)
     logic [15:0]        sd_n_settle;       // Mode 1 settle dwell cycles
     logic [3:0]         sd_avg_log2;       // Mode 1 avg samples (2^k)
+    logic               sd_order_sel;      // SD_DAC_CFG[0]: 0=1st-order, 1=2nd-order CIFB
+    logic               sd_dither_en;      // SD_DAC_CFG[1]: TPDF dither enable
+    logic [1:0]         sd_dither_bits;    // SD_DAC_CFG[3:2]: TPDF dither width (0..3)
+    logic               sd_rz_en;          // SD_DAC_CFG[4]: 0=NRZ, 1=RZ
+    logic               sd_deadtime_en;    // SD_DAC_CFG[5]: 1=1-cycle BBM deadtime
+    logic               sd_ext_code_en;    // SD_DAC_CFG[6]: static override mux enable
+    logic               sd_ext_en;         // SD_DAC_CFG[7]: force DAC active for bench test
+    logic signed [17:0] sd_ext_code_in;    // SD_DAC_CODE_{HI,MID,LO}: 18-bit override code
     logic [3:0]  meas_cycles;
     logic [3:0]  lms_mu_shift;
     logic [3:0]  lms_iters;
@@ -140,11 +156,24 @@ module gigasphere_dig_top #(
         nl_cal_mode           = config_bits[CAL_5][4];
         nl_cal_en             = config_bits[CAL_5][5];
         nl_cal_start          = config_bits[CAL_5][6];
+        nl_cal_both           = config_bits[CAL_5][7];
         sd_n_steps_log2       = (config_bits[CAL_6][3:0] == 4'd0) ? 4'd8 : config_bits[CAL_6][3:0];
         sd_avg_log2           = config_bits[CAL_6][7:4];
         sd_n_settle           = (config_bits[CAL_7] == 8'h00)
                               ? 16'd32
                               : {4'd0, config_bits[CAL_7], 4'd0};
+
+        // Sigma-Delta Calibration DAC SPI control & override (13'h1038..13'h103B)
+        sd_order_sel          = config_bits[SD_DAC_CFG][0];
+        sd_dither_en          = config_bits[SD_DAC_CFG][1];
+        sd_dither_bits        = config_bits[SD_DAC_CFG][3:2];
+        sd_rz_en              = config_bits[SD_DAC_CFG][4];
+        sd_deadtime_en        = config_bits[SD_DAC_CFG][5];
+        sd_ext_code_en        = config_bits[SD_DAC_CFG][6];
+        sd_ext_en             = config_bits[SD_DAC_CFG][7];
+        sd_ext_code_in        = $signed({config_bits[SD_DAC_CODE_HI][1:0],
+                                         config_bits[SD_DAC_CODE_MID],
+                                         config_bits[SD_DAC_CODE_LO]});
 
         lms_mu_shift          = config_bits[CAL_2][3:0];
         lms_iters             = config_bits[CAL_2][7:4];
@@ -281,7 +310,7 @@ module gigasphere_dig_top #(
     always_comb begin : nl_in_map
         for (int c = 0; c < NUM_CHANNELS; c++) begin
             nl_d_lin[c]   = $signed(cal_unit_adc_out[c]);
-            nl_fs_half[c] = 24'sd4194304;
+            nl_fs_half[c] = 24'sd4427321; // Radix-1.9 half-FS: 2^21 * 1.9 / 0.9
             nl_j_qtr[c]   = 24'sd0;
             nl_j_zero[c]  = 24'sd0;
         end
@@ -299,14 +328,30 @@ module gigasphere_dig_top #(
         .nl_sat_warn     (nl_sat_warn),
         .sd_dac_bit      (sd_dac_bit),
         .sd_cal_active   (sd_cal_active),
+        .sd_dac_ovf_warn (sd_dac_ovf_warn),
+        .sd_sw_refp_p    (sd_sw_refp_p),
+        .sd_sw_refn_p    (sd_sw_refn_p),
+        .sd_sw_refp_n    (sd_sw_refp_n),
+        .sd_sw_refn_n    (sd_sw_refn_n),
+        .sd_sw_rz_cm     (sd_sw_rz_cm),
+        .sd_sw_mcal_en   (sd_sw_mcal_en),
         .nl_cal_en       (nl_cal_en),
         .nl_cal_mode     (nl_cal_mode),
         .nl_cal_start    (nl_cal_start),
+        .nl_cal_both     (nl_cal_both),
         .nl_cal_stages   (nl_cal_stages),
         .ch_mask         (cal_ch_en[NUM_CHANNELS-1:0]),
         .sd_n_steps_log2 (sd_n_steps_log2),
         .sd_n_settle     (sd_n_settle),
         .sd_avg_log2     (sd_avg_log2),
+        .sd_order_sel    (sd_order_sel),
+        .sd_dither_en    (sd_dither_en),
+        .sd_dither_bits  (sd_dither_bits),
+        .sd_rz_en        (sd_rz_en),
+        .sd_deadtime_en  (sd_deadtime_en),
+        .sd_ext_code_en  (sd_ext_code_en),
+        .sd_ext_en       (sd_ext_en),
+        .sd_ext_code_in  (sd_ext_code_in),
         .d_lin           (nl_d_lin),
         .fs_half         (nl_fs_half),
         .j_qtr           (nl_j_qtr),

@@ -9,9 +9,11 @@
 module adc #(
     parameter int  NUM_STAGES            = gigasphere_pkg::NUM_STAGES,
     parameter int  NUM_CAL_STAGES        = gigasphere_pkg::NUM_CAL_STAGES,
-    parameter bit  HAS_FLASH_2B          = gigasphere_pkg::HAS_FLASH_2B,
-    parameter real STAGE_GAIN_INIT       = gigasphere_pkg::NOMINAL_STAGE_GAIN,
-    parameter real OTA_GAIN_DROP_DB_INIT = 0.0
+    parameter bit              HAS_FLASH_2B          = gigasphere_pkg::HAS_FLASH_2B,
+    parameter real             STAGE_GAIN_INIT       = gigasphere_pkg::NOMINAL_STAGE_GAIN,
+    parameter real             OTA_GAIN_DROP_DB_INIT = 0.0,
+    parameter bit              ENABLE_NOISE          = 1'b0,
+    parameter longint unsigned NOISE_SEED            = 64'hADC0_0000_0000_0001
 ) (
     output logic [0:NUM_STAGES-1]     msb,                    // Stage MSB decisions (0 = MSB stage)
     output logic [0:NUM_STAGES-1]     lsb,                    // Stage LSB decisions
@@ -37,10 +39,15 @@ module adc #(
     input  real                       ibias_50u_source_adc_r, // Master bias current source (A)
     input  real                       adc_test_in_p_r,        // Positive analog test input (V)
     input  real                       adc_test_in_n_r,        // Negative analog test input (V)
-    input  real                       vdda2p5_r,              // Analog supply (V)
-    input  real                       vddd2p5_r,              // Digital supply (V)
+    input  real                       vdda2p5_r,              // Analog supply (3.3 V TSMC 180nm)
+    input  real                       vddd2p5_r,              // Digital supply (1.8 V TSMC 180nm)
     input  real                       vssa_r,                 // Analog ground (V)
-    input  real                       vssd_r                  // Digital ground (V)
+    input  real                       vssd_r,                 // Digital ground (V)
+    // Mode 1 Sigma-Delta DAC calibration injection & aperture jitter inputs
+    input  logic                      mcal_en  = 1'b0,
+    input  real                       vcal_p_r = 1.65,
+    input  real                       vcal_n_r = 1.65,
+    input  real                       dv_dt_r  = 0.0
 );
     timeunit 1ns;
     timeprecision 10ps;
@@ -111,7 +118,9 @@ module adc #(
             if (i == 0) begin : gen_first
                 adc_1p5b_stage_cal_first #(
                     .STAGE_GAIN_INIT       (STAGE_GAIN_INIT),
-                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT)
+                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT),
+                    .ENABLE_NOISE          (ENABLE_NOISE),
+                    .NOISE_SEED            (NOISE_SEED + 64'(i * 1009))
                 ) u_stage (
                     .msb              (msb[i]),
                     .lsb              (lsb[i]),
@@ -139,12 +148,18 @@ module adc #(
                     .vdda2p5_r        (vdda2p5_r),
                     .vddd2p5_r        (vddd2p5_r),
                     .vssa_r           (vssa_r),
-                    .vssd_r           (vssd_r)
+                    .vssd_r           (vssd_r),
+                    .mcal_en          (mcal_en),
+                    .vcal_p_r         (vcal_p_r),
+                    .vcal_n_r         (vcal_n_r),
+                    .dv_dt_r          (dv_dt_r)
                 );
             end else if (i < NUM_CAL_STAGES) begin : gen_cal
                 adc_1p5b_stage_cal #(
                     .STAGE_GAIN_INIT       (STAGE_GAIN_INIT),
-                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT)
+                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT),
+                    .ENABLE_NOISE          (ENABLE_NOISE),
+                    .NOISE_SEED            (NOISE_SEED + 64'(i * 1009))
                 ) u_stage (
                     .msb              (msb[i]),
                     .lsb              (lsb[i]),
@@ -169,7 +184,10 @@ module adc #(
                     .vssd_r           (vssd_r)
                 );
             end else if (HAS_FLASH_2B && (i == NUM_STAGES - 1)) begin : gen_flash
-                adc_2b_flash u_stage (
+                adc_2b_flash #(
+                    .ENABLE_NOISE (ENABLE_NOISE),
+                    .NOISE_SEED   (NOISE_SEED + 64'(i * 1009))
+                ) u_stage (
                     .msb       (msb[i]),
                     .lsb       (lsb[i]),
                     .clk       (stage_clk),
@@ -187,7 +205,9 @@ module adc #(
             end else begin : gen_backend
                 adc_1p5b_stage #(
                     .STAGE_GAIN_INIT       (STAGE_GAIN_INIT),
-                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT)
+                    .OTA_GAIN_DROP_DB_INIT (OTA_GAIN_DROP_DB_INIT),
+                    .ENABLE_NOISE          (ENABLE_NOISE),
+                    .NOISE_SEED            (NOISE_SEED + 64'(i * 1009))
                 ) u_stage (
                     .msb            (msb[i]),
                     .lsb            (lsb[i]),
@@ -209,7 +229,8 @@ module adc #(
                     .vdda2p5_r      (vdda2p5_r),
                     .vddd2p5_r      (vddd2p5_r),
                     .vssa_r         (vssa_r),
-                    .vssd_r         (vssd_r)
+                    .vssd_r         (vssd_r),
+                    .pd             (pd)
                 );
             end
         end

@@ -43,7 +43,7 @@ localparam int CAL_3      = 34;
 localparam int CAL_4      = 35;
 localparam int CAL_CH_EN_LO = 34; // Alias for CAL_3: ch 0..7 calibration enable
 localparam int CAL_CH_EN_HI = 35; // Alias for CAL_4: ch 8..15 calibration enable
-localparam int CAL_5      = 36;
+localparam int CAL_5      = 36; // [3:0] nl_cal_stages, [4] nl_cal_mode, [5] nl_cal_en, [6] nl_cal_start, [7] nl_cal_both (PWL->SD cascade)
 localparam int CAL_6      = 37;
 localparam int CAL_7      = 38;
 localparam int CAL_8      = 39;
@@ -62,6 +62,12 @@ localparam int BACKEND_3  = 51;
 localparam int BACKEND_4  = 52;
 localparam int BACKEND_5  = 53;
 localparam int BACKEND_6  = 54;
+
+// Sigma-Delta Calibration DAC control & static override registers (13'h1038..13'h103B)
+localparam int SD_DAC_CFG      = 56; // 8'h38: [0] order_sel, [1] dither_en, [3:2] dither_bits, [4] rz_en, [5] deadtime_en, [6] ext_code_en, [7] ext_en
+localparam int SD_DAC_CODE_LO  = 57; // 8'h39: ext_code_in[7:0]
+localparam int SD_DAC_CODE_MID = 58; // 8'h3A: ext_code_in[15:8]
+localparam int SD_DAC_CODE_HI  = 59; // 8'h3B: [1:0] ext_code_in[17:16]
 
 // Core-writeable status & diagnostic offsets (when addr[12] == 1, offset = addr[7:0])
 localparam int STATUS_BUSY_LO = 64; // 8'h40 RO: live core_busy[7:0]

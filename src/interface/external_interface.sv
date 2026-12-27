@@ -12,7 +12,7 @@ module external_interface #(
     parameter int STAGE_W        = gigasphere_pkg::STAGE_W,
     parameter int EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W
 ) (
-    output logic [7:0]                config_bits [0:55],
+    output logic [7:0]                config_bits [0:59],
     output logic [DATA_WIDTH-1:0]     w0 [0:NUM_CHANNELS-1][0:NUM_STAGES-1],
     output logic [DATA_WIDTH-1:0]     w2 [0:NUM_CHANNELS-1][0:NUM_STAGES-1],
     output logic                      piso,

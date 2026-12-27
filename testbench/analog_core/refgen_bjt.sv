@@ -2,9 +2,14 @@
 // Module: refgen_bjt
 // Description: Standard SystemVerilog real-number model of the BJT-based
 //              reference generator.
-//              Nominal outputs: vrefp=1.95V, vrefn=0.45V, vcmo=1.2V, vcmi=0.9V.
+//              Nominal outputs (TSMC 180nm MS G, 3.3 V):
+//                vrefp=2.55 V (250/2'b01), vrefn=0.75 V (56/2'b00),
+//                vcmo=1.65 V (169/2'b00), vcmi=1.65 V (169/2'b00).
 //==============================================================================
-module refgen_bjt (
+module refgen_bjt #(
+    parameter real VBASE_NOM = 2.354,
+    parameter real VDDA_MIN  = 2.70
+) (
     // Unbuffered reference voltages
     output real         vrefn_bjt_ext,
     output real         vrefp_bjt_ext,
@@ -46,9 +51,10 @@ module refgen_bjt (
     input  logic [1:0]  vrefn_offset,
     input  logic [7:0]  vrefp_ctrl,
     input  logic [1:0]  vrefp_offset,
-    // Supplies
+    // Supplies & optional external bandgap input
     input  real         vdda2p5,
-    input  real         vsub
+    input  real         vsub,
+    input  real         vbgr_ext_in = 1.20
 );
     timeunit 1ns;
     timeprecision 10ps;
@@ -89,11 +95,11 @@ module refgen_bjt (
         idac_vcmi_r  = 0.2e-6 * real'(257 - int'(vcmi_ctrl));
         idac_vcmo_r  = 0.2e-6 * real'(257 - int'(vcmo_ctrl));
 
-        vref_bjt_ext  = ref_powerdown[0] ? 0.0 : 0.25;
-        vrefn_bjt_ext = ref_powerdown[1] ? 0.0 : (1.87 + (ioffset_vrefn_r - idac_vrefn_r) * 40e3);
-        vrefp_bjt_ext = ref_powerdown[2] ? 0.0 : (1.87 + (ioffset_vrefp_r - idac_vrefp_r) * 40e3);
-        vcmi_bjt_ext  = ref_powerdown[3] ? 0.0 : (1.87 + (ioffset_vcmi_r  - idac_vcmi_r)  * 40e3);
-        vcmo_bjt_ext  = ref_powerdown[4] ? 0.0 : (1.87 + (ioffset_vcmo_r  - idac_vcmo_r)  * 40e3);
+        vref_bjt_ext  = (ref_powerdown[0] || (vdda2p5 < VDDA_MIN)) ? 0.0 : 0.25;
+        vrefn_bjt_ext = (ref_powerdown[1] || (vdda2p5 < VDDA_MIN)) ? 0.0 : (VBASE_NOM + (ioffset_vrefn_r - idac_vrefn_r) * 40e3);
+        vrefp_bjt_ext = (ref_powerdown[2] || (vdda2p5 < VDDA_MIN)) ? 0.0 : (VBASE_NOM + (ioffset_vrefp_r - idac_vrefp_r) * 40e3);
+        vcmi_bjt_ext  = (ref_powerdown[3] || (vdda2p5 < VDDA_MIN)) ? 0.0 : (VBASE_NOM + (ioffset_vcmi_r  - idac_vcmi_r)  * 40e3);
+        vcmo_bjt_ext  = (ref_powerdown[4] || (vdda2p5 < VDDA_MIN)) ? 0.0 : (VBASE_NOM + (ioffset_vcmo_r  - idac_vcmo_r)  * 40e3);
 
         ibias_200u_source_bjt_ibuff1 = ref_powerdown[5] ? 0.0 : -(0.2e-6 * real'(257 - int'(i_diff_buff_1_ctrl)));
         ibias_200u_source_bjt_ibuff0 = ref_powerdown[6] ? 0.0 : -(0.2e-6 * real'(257 - int'(i_diff_buff_0_ctrl)));
@@ -123,7 +129,7 @@ module refgen_bjt (
             ibias_250u_sink_refbuffers_bjt_ext[0] = 250e-6;
         end
 
-        vbgr_bjt_ext = external_bgr ? 1.2 : 1.2;
+        vbgr_bjt_ext = (vdda2p5 < VDDA_MIN) ? 0.0 : (external_bgr ? vbgr_ext_in : 1.20);
         vref_ext     = vref_bjt_ext;
 
         // Monitor muxing

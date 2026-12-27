@@ -5,7 +5,7 @@
 #              GigaSphere RTL + SV-RNM testbenches on macOS / Linux.
 #
 # Usage:
-#   ./run_verilator.sh                        # Compile & run all 17 tests
+#   ./run_verilator.sh                        # Compile & run all 22 tests
 #   ./run_verilator.sh adc_tb gigasphere_top_tb
 #   ./run_verilator.sh --trace adc_tb         # Enable FST waveform trace support
 #   ./run_verilator.sh --clean                # Remove build_verilator/ and logs/
@@ -37,6 +37,9 @@ ALL_TESTS=(
     "gigasphere_ota_nl_tb"
     "nl_mode1_sd_tb"
     "gigasphere_dual_nl_tb"
+    "sd_dac_tb"
+    "cal_mode_compare_tb"
+    "analog_rnm_p0p1_tb"
 )
 
 TRACE_FLAGS=()

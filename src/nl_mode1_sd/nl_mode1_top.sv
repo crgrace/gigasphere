@@ -19,6 +19,13 @@ module nl_mode1_top #(
     output logic                         lut_sat_warn,
     output logic                         sd_dac_bit,
     output logic                         sd_cal_active,
+    output logic                         sd_dac_ovf_warn,
+    output logic                         sd_sw_refp_p,
+    output logic                         sd_sw_refn_p,
+    output logic                         sd_sw_refp_n,
+    output logic                         sd_sw_refn_n,
+    output logic                         sd_sw_rz_cm,
+    output logic                         sd_sw_mcal_en,
     // Diagnostic coefficients
     output logic signed [31:0]           diag_g0_q16,
     output logic signed [31:0]           diag_g1_q16,
@@ -32,6 +39,15 @@ module nl_mode1_top #(
     input  logic        [3:0]            n_steps_log2,
     input  logic        [15:0]           n_settle,
     input  logic        [3:0]            avg_log2,
+    // Optional SPI Sigma-Delta DAC control & static override inputs
+    input  logic                         sd_order_sel   = 1'b0,
+    input  logic                         sd_dither_en   = 1'b1,
+    input  logic        [1:0]            sd_dither_bits = 2'd1,
+    input  logic                         sd_rz_en       = 1'b0,
+    input  logic                         sd_deadtime_en = 1'b0,
+    input  logic                         sd_ext_code_en = 1'b0,
+    input  logic                         sd_ext_en      = 1'b0,
+    input  logic signed [17:0]           sd_ext_code_in = 18'sd0,
     input  var logic signed [DATA_WIDTH-1:0] d_lin   [0:NUM_CHANNELS-1],
     input  var logic signed [DATA_WIDTH-1:0] fs_half [0:NUM_CHANNELS-1],
     input  logic                         clk,
@@ -41,22 +57,40 @@ module nl_mode1_top #(
     timeprecision 10ps;
 
     logic                         sd_en;
+    logic                         sd_dac_en;
     logic signed [17:0]           sd_code_out;
+    logic                         sd_bit_retimed_unused;
     logic        [3:0]            lut_wr_ch;
     logic                         lut_wr_en;
     logic        [ADDR_BITS-1:0]  lut_wr_addr;
     logic signed [DELTA_BITS-1:0] lut_wr_data;
 
-    assign sd_cal_active = sd_en;
+    assign sd_dac_en     = sd_en || sd_ext_en;
+    assign sd_cal_active = sd_dac_en;
 
-    sd_dac_modulator #(
+    sd_dac_top #(
         .IN_WIDTH (18)
-    ) u_sd_dac (
-        .sd_bit_out (sd_dac_bit),
-        .en         (sd_en),
-        .code_in    (sd_code_out),
-        .clk        (clk),
-        .reset_n    (reset_n)
+    ) u_sd_dac_top (
+        .sd_dac_bit     (sd_dac_bit),
+        .sd_bit_retimed (sd_bit_retimed_unused),
+        .sw_refp_p      (sd_sw_refp_p),
+        .sw_refn_p      (sd_sw_refn_p),
+        .sw_refp_n      (sd_sw_refp_n),
+        .sw_refn_n      (sd_sw_refn_n),
+        .sw_rz_cm       (sd_sw_rz_cm),
+        .sw_mcal_en     (sd_sw_mcal_en),
+        .ovf_warn       (sd_dac_ovf_warn),
+        .en             (sd_dac_en),
+        .code_in        (sd_code_out),
+        .order_sel      (sd_order_sel),
+        .dither_en      (sd_dither_en),
+        .dither_bits    (sd_dither_bits),
+        .rz_en          (sd_rz_en),
+        .deadtime_en    (sd_deadtime_en),
+        .ext_code_en    (sd_ext_code_en),
+        .ext_code_in    (sd_ext_code_in),
+        .clk            (clk),
+        .reset_n        (reset_n)
     );
 
     sd_legendre_cal #(

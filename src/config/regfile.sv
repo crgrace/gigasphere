@@ -12,7 +12,7 @@
 //                    [6:2]  = stage (0..NUM_STAGES-1) or 5'h1F (gain/offset)
 //                    [1:0]  = byte index (0..NUM_BYTES-1)
 //                  addr[EXT_ADDR_W-1] == 1:
-//                    [7:0]  = config (0..55), status (64..69),
+//                    [7:0]  = config (0..59), status (64..69),
 //                             diag (80..95), or per-ch status (96..111)
 //==============================================================================
 module regfile #(
@@ -24,7 +24,7 @@ module regfile #(
     parameter int  EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W,
     parameter real NOMINAL_RADIX  = gigasphere_pkg::NOMINAL_STAGE_GAIN
 ) (
-    output logic [7:0]                config_bits [0:55],
+    output logic [7:0]                config_bits [0:59],
     output logic [7:0]                host_rdata,
     output logic [DATA_WIDTH-1:0]     w0 [0:NUM_CHANNELS-1][0:NUM_STAGES-1],
     output logic [DATA_WIDTH-1:0]     w2 [0:NUM_CHANNELS-1][0:NUM_STAGES-1],
@@ -95,11 +95,11 @@ module regfile #(
     logic [1:0] w_bsel, r_bsel;
     logic [7:0] w_loc, r_loc;
 
-    // Reset/reload default table for config_bits[0:55]
-    logic [7:0] cfg_defaults [0:55];
+    // Reset/reload default table for config_bits[0:59]
+    logic [7:0] cfg_defaults [0:59];
 
     always_comb begin : cfg_default_table
-        for (int idx = 0; idx < 56; idx++) begin
+        for (int idx = 0; idx < 60; idx++) begin
             cfg_defaults[idx] = 8'h00;
         end
         cfg_defaults[BUFFER]     = 8'hA3;
@@ -141,6 +141,7 @@ module regfile #(
         cfg_defaults[BACKEND_4]  = 8'hAB;
         cfg_defaults[BACKEND_5]  = 8'h34;
         cfg_defaults[BACKEND_6]  = 8'h12;
+        cfg_defaults[SD_DAC_CFG] = 8'h06; // dither_en=1, dither_bits=2'd1, 1st-order NRZ, override off
     end : cfg_default_table
 
     always_comb begin : addr_and_status_decode
@@ -189,7 +190,7 @@ module regfile #(
                 adc_offset[c] <= '0;
             end
 
-            for (int idx = 0; idx < 56; idx++) begin
+            for (int idx = 0; idx < 60; idx++) begin
                 config_bits[idx] <= cfg_defaults[idx];
             end
             for (int d = 0; d < 16; d++) begin
@@ -254,10 +255,10 @@ module regfile #(
 
             // 2. Global configuration register updates
             if (load_config_defaults) begin
-                for (int idx = 0; idx < 56; idx++) begin
+                for (int idx = 0; idx < 60; idx++) begin
                     config_bits[idx] <= cfg_defaults[idx];
                 end
-            end else if (host_we && w_is_cfg && (int'(w_loc) < 56)) begin
+            end else if (host_we && w_is_cfg && (int'(w_loc) < 60)) begin
                 config_bits[int'(w_loc)] <= host_wdata;
             end
 
@@ -308,7 +309,7 @@ module regfile #(
                         host_rdata <= 8'h00;
                     end
                 end else begin
-                    if (int'(r_loc) < 56) begin
+                    if (int'(r_loc) < 60) begin
                         host_rdata <= config_bits[int'(r_loc)];
                     end else if (int'(r_loc) == STATUS_BUSY_LO) begin
                         host_rdata <= busy_padded[7:0];

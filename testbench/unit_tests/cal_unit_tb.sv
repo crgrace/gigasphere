@@ -66,7 +66,7 @@ module cal_unit_tb;
     logic [0:7]  extern_calibrate_stage  = 8'b0;
 
     // regfile signals (1 channel, 15 stages, 16-bit)
-    logic [7:0]  rf_cfg_bits [0:55];
+    logic [7:0]  rf_cfg_bits [0:59];
     logic [15:0] rf_w0 [0:0][0:14];
     logic [15:0] rf_w2 [0:0][0:14];
     logic [7:0]  rf_rdata;

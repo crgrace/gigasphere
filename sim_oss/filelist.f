@@ -12,12 +12,14 @@
 ../src/pkg/gigasphere_pkg.sv
 
 // 3. Analog Real-Number Models
+../testbench/analog_core/analog_rnm_pkg.sv
 ../testbench/analog_core/adc_1p5b_stage.sv
 ../testbench/analog_core/adc_1p5b_stage_cal.sv
 ../testbench/analog_core/adc_1p5b_stage_cal_first.sv
 ../testbench/analog_core/adc_2b_flash.sv
 ../testbench/analog_core/adc.sv
-../testbench/analog_core/sha.sv
+../testbench/analog_core/csa.sv
+../testbench/analog_core/bessel_s2d.sv
 ../testbench/analog_core/input_mux.sv
 ../testbench/analog_core/input_buffer.sv
 ../testbench/analog_core/refgen_cmos.sv
@@ -44,6 +46,8 @@
 ../src/nl_mode0_pwl/pwl_cal_ctrl.sv
 ../src/nl_mode0_pwl/nl_mode0_top.sv
 ../src/nl_mode1_sd/sd_dac_modulator.sv
+../src/nl_mode1_sd/sd_dac_driver.sv
+../src/nl_mode1_sd/sd_dac_top.sv
 ../src/nl_mode1_sd/nl_delta_lut.sv
 ../src/nl_mode1_sd/sd_legendre_cal.sv
 ../src/nl_mode1_sd/nl_mode1_top.sv

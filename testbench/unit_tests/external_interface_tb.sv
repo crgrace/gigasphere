@@ -19,7 +19,7 @@ module external_interface_tb;
     logic reset_n = 1'b0;
     always #5 clk = ~clk;
 
-    logic [7:0]  config_bits [0:55];
+    logic [7:0]  config_bits [0:59];
     logic [23:0] w0 [0:15][0:17];
     logic [23:0] w2 [0:15][0:17];
     logic        piso;

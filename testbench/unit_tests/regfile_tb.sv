@@ -22,7 +22,7 @@ module regfile_tb;
     logic reset_n = 1'b0;
     always #5 clk = ~clk;
 
-    logic [7:0]  config_bits [0:55];
+    logic [7:0]  config_bits [0:59];
     logic [7:0]  host_rdata;
     logic [23:0] w0 [0:15][0:17];
     logic [23:0] w2 [0:15][0:17];
@@ -140,6 +140,7 @@ module regfile_tb;
         check8 ("def_CAL_1",     config_bits[32], 8'h78);
         check8 ("def_CAL_5",     config_bits[36], 8'h04);
         check8 ("def_CAL_8",     config_bits[39], 8'h80);
+        check8 ("def_SD_DAC_CFG", config_bits[56], 8'h06);
         check8 ("def_CH_EN_LO",  config_bits[34], 8'hFF);
         check8 ("def_CH_EN_HI",  config_bits[35], 8'hFF);
         check24("def_w2_ch0_s0",  w2[0][0],  24'h20_0000);
@@ -174,6 +175,15 @@ module regfile_tb;
         // 3. Host byte writes (config + ch15 stage 17 w2)
         host_write(13'h101F, 8'h41); // CAL_0
         check8("host_cfg_CAL0", config_bits[31], 8'h41);
+        // Sigma-Delta DAC SPI registers (13'h1038..13'h103B)
+        host_write(13'h1038, 8'hC7); // SD_DAC_CFG
+        host_write(13'h1039, 8'h34); // SD_DAC_CODE_LO
+        host_write(13'h103A, 8'h12); // SD_DAC_CODE_MID
+        host_write(13'h103B, 8'h03); // SD_DAC_CODE_HI
+        host_read(13'h1038, r8); check8("sd_dac_cfg_rd",      r8, 8'hC7);
+        host_read(13'h1039, r8); check8("sd_dac_code_lo_rd",  r8, 8'h34);
+        host_read(13'h103A, r8); check8("sd_dac_code_mid_rd", r8, 8'h12);
+        host_read(13'h103B, r8); check8("sd_dac_code_hi_rd",  r8, 8'h03);
         host_write(13'h0FC4, 8'h5A); // ch15, w2 (bit7=1), slot=17 (0x44), byte=0 -> 0x0F80 + 17*4 = 0x0FC4
         host_write(13'h0FC5, 8'h6B);
         host_write(13'h0FC6, 8'h7C);
@@ -230,8 +240,9 @@ module regfile_tb;
         tick();
         load_config_defaults = 1'b0;
         load_calib_defaults  = 1'b0;
-        check8 ("reload_CAL_0",   config_bits[31], 8'h00);
-        check24("reload_w2_s0",   w2[15][17],      24'd38);
+        check8 ("reload_CAL_0",       config_bits[31], 8'h00);
+        check8 ("reload_SD_DAC_CFG",  config_bits[56], 8'h06);
+        check24("reload_w2_s0",       w2[15][17],      24'd38);
 
         if (err_cnt == 0) begin
             $display("regfile_tb: unified 16-channel core-writeable regfile checks passed.");

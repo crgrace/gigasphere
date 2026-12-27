@@ -4,7 +4,7 @@
 # Description: Companion Icarus Verilog (-g2012) runner for a single testbench.
 #              NOTE: Icarus Verilog has partial SystemVerilog-2012 support
 #              (e.g., unpacked array ports, packages, some SV constructs may fail
-#              to compile). Use ./run_verilator.sh for the full 17-test
+#              to compile). Use ./run_verilator.sh for the full 22-test
 #              GigaSphere RTL + SV-RNM regression.
 #
 # Usage:
@@ -58,12 +58,14 @@ RUN_LOG="$LOG_DIR/${TB_NAME}_iverilog.log"
 
 RTL_FILES=(
     "$SRC_DIR/pkg/gigasphere_pkg.sv"
+    "$TB_DIR/analog_core/analog_rnm_pkg.sv"
     "$TB_DIR/analog_core/adc_1p5b_stage.sv"
     "$TB_DIR/analog_core/adc_1p5b_stage_cal.sv"
     "$TB_DIR/analog_core/adc_1p5b_stage_cal_first.sv"
     "$TB_DIR/analog_core/adc_2b_flash.sv"
     "$TB_DIR/analog_core/adc.sv"
-    "$TB_DIR/analog_core/sha.sv"
+    "$TB_DIR/analog_core/csa.sv"
+    "$TB_DIR/analog_core/bessel_s2d.sv"
     "$TB_DIR/analog_core/input_mux.sv"
     "$TB_DIR/analog_core/input_buffer.sv"
     "$TB_DIR/analog_core/refgen_cmos.sv"
@@ -84,6 +86,8 @@ RTL_FILES=(
     "$SRC_DIR/nl_mode0_pwl/pwl_cal_ctrl.sv"
     "$SRC_DIR/nl_mode0_pwl/nl_mode0_top.sv"
     "$SRC_DIR/nl_mode1_sd/sd_dac_modulator.sv"
+    "$SRC_DIR/nl_mode1_sd/sd_dac_driver.sv"
+    "$SRC_DIR/nl_mode1_sd/sd_dac_top.sv"
     "$SRC_DIR/nl_mode1_sd/nl_delta_lut.sv"
     "$SRC_DIR/nl_mode1_sd/sd_legendre_cal.sv"
     "$SRC_DIR/nl_mode1_sd/nl_mode1_top.sv"

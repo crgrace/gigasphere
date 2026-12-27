@@ -2,9 +2,16 @@
 // Module: refgen_cmos
 // Description: Standard SystemVerilog real-number model of the CMOS voltage
 //              and current reference generator.
-//              Nominal outputs: vrefp=1.95V, vrefn=0.45V, vcmo=1.2V, vcmi=0.9V.
+//              Nominal outputs (TSMC 180nm MS G, 3.3 V):
+//                vrefp=2.55 V (code 221), vrefn=0.75 V (code 65),
+//                vcmo=1.65 V (code 143), vcmi=1.65 V (code 143).
 //==============================================================================
-module refgen_cmos (
+module refgen_cmos #(
+    parameter real LSB          = 0.011538, // ~2.55 V at code 221
+    parameter real BGR_CMOS_NOM = 1.20,
+    parameter real BGR_BJT_NOM  = 1.20,
+    parameter real VDDA_MIN     = 2.70      // Brownout floor for 3.3 V domain
+) (
     // Unbuffered reference voltages
     output real        vrefp_unbuffered,
     output real        vrefn_unbuffered,
@@ -74,10 +81,6 @@ module refgen_cmos (
     timeunit 1ns;
     timeprecision 10ps;
 
-    localparam real LSB          = 0.00882;
-    localparam real BGR_CMOS_NOM = 1.1;
-    localparam real BGR_BJT_NOM  = 1.12;
-
     real vrefp_internal_r;
     real vrefn_internal_r;
     real vcmo_internal_r;
@@ -109,7 +112,12 @@ module refgen_cmos (
         vbgr_cmos_internal_r = vt_kickstart_1p2 ? vdda : BGR_CMOS_NOM;
         vbgr_internal_r      = bgr_select_1p2 ? vbgr_cmos_internal_r : vbgr_bjt_internal_r;
 
-        if (bgr_select_1p2) begin
+        if (vdda < VDDA_MIN) begin
+            vrefp_unbuffered = 0.0;
+            vrefn_unbuffered = 0.0;
+            vcmo_unbuffered  = 0.0;
+            vcmi_unbuffered  = 0.0;
+        end else if (bgr_select_1p2) begin
             vrefp_unbuffered = vrefp_internal_r;
             vrefn_unbuffered = vrefn_internal_r;
             vcmo_unbuffered  = vcmo_internal_r;

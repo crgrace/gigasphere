@@ -1,65 +1,96 @@
 //==============================================================================
 // Module: adc_1p5b_stage_cal_first
 // Description: Standard SystemVerilog real-number model of Stage 0 of the
-//              pipelined ADC. Extends adc_1p5b_stage_cal with input forcing
-//              hooks for reference gain measurement, common-mode offset
-//              measurement, and external analog test mode.
+//              pipelined ADC (TSMC 180nm MS G, 3.3 V / 1.8 V, 3.6 V_pp,diff).
+//              Includes:
+//                - Calibration forcing hooks (vth1/vth2, refp/refn, force_cm)
+//                - Mode 1 Sigma-Delta DAC bottom-plate injection (mcal_en, vcal_p/n)
+//                - Closed-form OTA nonlinearity (analog_rnm_pkg::apply_ota_nl)
+//                - Supply-headroom clipping, adc_disable_gb & bias collapse
+//                - Opt-in P1 noise: kT/C, OTA thermal, comparator, aperture jitter
 //==============================================================================
 module adc_1p5b_stage_cal_first #(
-    parameter real GAIN_NOMINAL    = 20000.0, // Nominal op-amp DC open-loop gain
-    parameter real CAP_MM_INIT     = 0.0,     // Relative capacitor mismatch
-    parameter real VOFF1_INIT      = 0.0,     // Lower comparator offset (V)
-    parameter real VOFF2_INIT            = 0.0,     // Upper comparator offset (V)
-    parameter real STAGE_GAIN_INIT       = 1.9,     // Nominal inter-stage MDAC gain (< 2 for headroom)
-    parameter real OTA_GAIN_DROP_DB_INIT = 0.0      // Max OTA gain drop at +/-VREFD swing (dB)
+    parameter real             GAIN_NOMINAL         = 20000.0,
+    parameter real             CAP_MM_INIT          = 0.0,
+    parameter real             VOFF1_INIT           = 0.0,
+    parameter real             VOFF2_INIT           = 0.0,
+    parameter real             STAGE_GAIN_INIT      = 1.9,
+    parameter real             OTA_GAIN_DROP_DB_INIT= 0.0,
+    parameter real             OTA_ALPHA2_INIT      = 0.0,
+    parameter real             OTA_ALPHA3_INIT      = 0.0,
+    parameter real             OTA_ALPHA5_INIT      = 0.0,
+    parameter real             V_HEADROOM_INIT      = 0.35,
+    parameter real             GB_DROP_FACTOR       = 25.0,
+    parameter bit              ENABLE_NOISE         = 1'b0,
+    parameter longint unsigned NOISE_SEED           = 64'hA5A5_0001_0000_0001,
+    parameter real             CS_F_INIT            = 0.5e-12,
+    parameter real             SIGMA_OTA_V_INIT     = 0.0,
+    parameter real             SIGMA_CMP_V_INIT     = 0.0,
+    parameter real             SIGMA_JITTER_S_INIT  = 0.0
 ) (
-    output logic msb,               // Most-significant decision bit
-    output logic lsb,               // Least-significant decision bit
-    output real  vop_r,             // Positive analog residue output (V)
-    output real  von_r,             // Negative analog residue output (V)
-    input  logic clk,               // Sampling clock (samples on negedge)
-    input  logic calibrate_stage,   // High to put stage into calibration mode
-    input  logic caldac_ctrl,       // 0: inject vth1 (w0); 1: inject vth2 (w2)
-    input  logic force_cal_msb,     // Forced sub-ADC MSB during calibration
-    input  logic force_cal_lsb,     // Forced sub-ADC LSB during calibration
-    input  logic force_cal_refp,    // Force input to +vrefd (gain measurement)
-    input  logic force_cal_refn,    // Force input to -vrefd
-    input  logic force_cm,          // Force input to differential 0 (offset)
-    input  logic adc_testmode,      // Select external analog test input
-    input  logic adc_disable_gb,    // High to disable op-amp gain booster
-    input  logic pd,                // Power-down (active high)
-    input  real  vip_r,             // Positive analog input (V)
-    input  real  vin_r,             // Negative analog input (V)
-    input  real  vrefp_r,           // Positive reference voltage (V)
-    input  real  vrefn_r,           // Negative reference voltage (V)
-    input  real  vcmo_r,            // Output common-mode voltage (V)
-    input  real  ibias_50u_sink_r,  // Stage bias current (A)
-    input  real  adc_test_in_p_r,   // Positive analog test input (V)
-    input  real  adc_test_in_n_r,   // Negative analog test input (V)
-    input  real  vdda2p5_r,         // Analog supply (V)
-    input  real  vddd2p5_r,         // Digital supply (V)
-    input  real  vssa_r,            // Analog ground (V)
-    input  real  vssd_r             // Digital ground (V)
+    output logic msb,
+    output logic lsb,
+    output real  vop_r,
+    output real  von_r,
+    input  logic clk,
+    input  logic calibrate_stage,
+    input  logic caldac_ctrl,
+    input  logic force_cal_msb,
+    input  logic force_cal_lsb,
+    input  logic force_cal_refp,
+    input  logic force_cal_refn,
+    input  logic force_cm,
+    input  logic adc_testmode,
+    input  logic adc_disable_gb,
+    input  logic pd,
+    input  real  vip_r,
+    input  real  vin_r,
+    input  real  vrefp_r,
+    input  real  vrefn_r,
+    input  real  vcmo_r,
+    input  real  ibias_50u_sink_r,
+    input  real  adc_test_in_p_r,
+    input  real  adc_test_in_n_r,
+    input  real  vdda2p5_r,
+    input  real  vddd2p5_r,
+    input  real  vssa_r,
+    input  real  vssd_r,
+    // Mode 1 calibration injection & aperture jitter inputs (backward-compatible)
+    input  logic mcal_en  = 1'b0,
+    input  real  vcal_p_r = 1.65,
+    input  real  vcal_n_r = 1.65,
+    input  real  dv_dt_r  = 0.0
 );
     timeunit 1ns;
     timeprecision 10ps;
 
-    // Runtime-tunable non-idealities (initialized from parameters)
-    real voff1            = VOFF1_INIT;
-    real voff2            = VOFF2_INIT;
-    real cap_mm           = CAP_MM_INIT;
-    real stage_gain       = STAGE_GAIN_INIT;
-    real a                = GAIN_NOMINAL;
-    real ota_gain_drop_db = OTA_GAIN_DROP_DB_INIT;
+    import analog_rnm_pkg::*;
 
-    // Derived reference and comparator thresholds
+    // Runtime-tunable non-idealities (initialized from parameters)
+    real             voff1            = VOFF1_INIT;
+    real             voff2            = VOFF2_INIT;
+    real             cap_mm           = CAP_MM_INIT;
+    real             stage_gain       = STAGE_GAIN_INIT;
+    real             a                = GAIN_NOMINAL;
+    real             ota_gain_drop_db = OTA_GAIN_DROP_DB_INIT;
+    real             ota_alpha2       = OTA_ALPHA2_INIT;
+    real             ota_alpha3       = OTA_ALPHA3_INIT;
+    real             ota_alpha5       = OTA_ALPHA5_INIT;
+    real             v_os_ota         = 0.0;
+    real             caldac_err_v     = 0.0;
+    real             force_cm_err_v   = 0.0;
+    real             v_headroom       = V_HEADROOM_INIT;
+    real             cs_f             = CS_F_INIT;
+    real             temp_k           = TEMP_K_NOM;
+    real             sigma_ota_v      = SIGMA_OTA_V_INIT;
+    real             sigma_cmp_v      = SIGMA_CMP_V_INIT;
+    real             sigma_jitter_s   = SIGMA_JITTER_S_INIT;
+    longint unsigned rng_state        = NOISE_SEED;
+
     real vrefd_r;
-    real vth1;
-    real vth2;
+    real vth1, vth2;
     real is_gb_disabled_r;
     real is_powered_down_r;
-
-    // Diagnostic / observability signals
     real vid_r;
     real vod_r;
 
@@ -71,64 +102,62 @@ module adc_1p5b_stage_cal_first #(
         is_powered_down_r = pd             ? 1.0 : 0.0;
     end
 
-    function automatic real solve_ota_vod(
-        input real vod_ideal,
-        input real a0,
-        input real g_closed,
-        input real drop_db,
-        input real vrefd
-    );
-        real alpha, a_min, v_est, norm_sq, a_eff;
-        v_est = vod_ideal / (1.0 + g_closed / a0);
-        if (drop_db <= 0.0) begin
-            return v_est;
-        end
-        alpha = 1.0 - (10.0 ** (-drop_db / 20.0));
-        a_min = a0 * (1.0 - alpha);
-        for (int it = 0; it < 4; it++) begin
-            norm_sq = (v_est / vrefd) * (v_est / vrefd);
-            if (norm_sq > 1.0) norm_sq = 1.0;
-            a_eff = a0 * (1.0 - alpha * norm_sq);
-            if (a_eff < a_min) a_eff = a_min;
-            v_est = vod_ideal / (1.0 + g_closed / a_eff);
-        end
-        return v_est;
-    endfunction
-
     always_ff @(negedge clk) begin
-        real  vid_next;
-        real  vod_ideal;
-        real  vod_next;
-        logic msb_next;
-        logic lsb_next;
+        real  vid_next, vid_cmp;
+        real  vod_ideal, vod_next;
+        real  a_eff_dc, alpha3_eff, v_clip, v_supply_clip;
+        real  sigma_ktc, n_samp, n_ota, n_cmp, n_jit;
+        logic msb_next, lsb_next;
+        logic bias_ok;
 
-        if (pd) begin
+        bias_ok = (ibias_50u_sink_r >= 5.0e-6);
+
+        if (pd || !bias_ok) begin
             vid_next = 0.0;
             vod_next = 0.0;
             msb_next = 1'b0;
             lsb_next = 1'b0;
         end else begin
+            // Optional opt-in noise & aperture jitter
+            n_samp = 0.0;
+            n_ota  = 0.0;
+            n_cmp  = 0.0;
+            n_jit  = 0.0;
+            if (ENABLE_NOISE) begin
+                if (cs_f > 0.0) begin
+                    sigma_ktc = $sqrt(2.0 * K_B * temp_k / cs_f);
+                    n_samp    = sigma_ktc * rand_gauss(rng_state);
+                end
+                if (sigma_ota_v > 0.0) begin
+                    n_ota = sigma_ota_v * rand_gauss(rng_state);
+                end
+                if (sigma_cmp_v > 0.0) begin
+                    n_cmp = sigma_cmp_v * rand_gauss(rng_state);
+                end
+                if (sigma_jitter_s > 0.0) begin
+                    n_jit = dv_dt_r * sigma_jitter_s * rand_gauss(rng_state);
+                end
+            end
+
             if (calibrate_stage) begin
-                // Stage-0 self-calibration mode: inject calDAC & force decision
-                vid_next = (caldac_ctrl == 1'b0) ? vth1 : vth2;
+                vid_next = ((caldac_ctrl == 1'b0) ? vth1 : vth2) + caldac_err_v;
                 msb_next = force_cal_msb;
                 lsb_next = force_cal_lsb;
 
                 case ({force_cal_msb, force_cal_lsb})
                     2'b00: begin
-                        vod_ideal = (stage_gain + cap_mm) * vid_next
-                                  + (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r;
+                        vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota + n_samp)
+                                  + (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r + n_ota;
                     end
                     2'b01: begin
-                        vod_ideal = (stage_gain + cap_mm) * vid_next;
+                        vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota + n_samp) + n_ota;
                     end
                     default: begin
-                        vod_ideal = (stage_gain + cap_mm) * vid_next
-                                  - (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r;
+                        vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota + n_samp)
+                                  - (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r + n_ota;
                     end
                 endcase
             end else begin
-                // Input selection for normal / test / ref-gain / CM-offset modes
                 if (adc_testmode) begin
                     vid_next = adc_test_in_p_r - adc_test_in_n_r;
                 end else if (force_cal_refp) begin
@@ -136,41 +165,59 @@ module adc_1p5b_stage_cal_first #(
                 end else if (force_cal_refn) begin
                     vid_next = -vrefd_r;
                 end else if (force_cm) begin
-                    vid_next = 0.0;  // Differential zero when common-mode forced
+                    vid_next = force_cm_err_v;
+                end else if (mcal_en) begin
+                    vid_next = vcal_p_r - vcal_n_r;
                 end else begin
                     vid_next = vip_r - vin_r;
                 end
 
-                // Normal 1.5-bit sub-ADC decision & MDAC residue generation
-                if (vid_next < vth1) begin
+                vid_next = vid_next + n_samp + n_jit;
+                vid_cmp  = vid_next + n_cmp;
+
+                if (vid_cmp < vth1) begin
                     msb_next  = 1'b0;
                     lsb_next  = 1'b0;
-                    vod_ideal = (stage_gain + cap_mm) * vid_next
-                              + (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r;
-                end else if (vid_next < vth2) begin
+                    vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota)
+                              + (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r + n_ota;
+                end else if (vid_cmp < vth2) begin
                     msb_next  = 1'b0;
                     lsb_next  = 1'b1;
-                    vod_ideal = (stage_gain + cap_mm) * vid_next;
+                    vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota) + n_ota;
                 end else begin
                     msb_next  = 1'b1;
                     lsb_next  = 1'b0;
-                    vod_ideal = (stage_gain + cap_mm) * vid_next
-                              - (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r;
+                    vod_ideal = (stage_gain + cap_mm) * (vid_next + v_os_ota)
+                              - (stage_gain / 2.0 + cap_mm / 2.0) * vrefd_r + n_ota;
                 end
             end
-            vod_next = solve_ota_vod(vod_ideal, a, stage_gain, ota_gain_drop_db, vrefd_r);
-        end
 
-        // Clamp residue to differential reference range
-        if (vod_next >  vrefd_r) vod_next =  vrefd_r;
-        if (vod_next < -vrefd_r) vod_next = -vrefd_r;
+            a_eff_dc = adc_disable_gb ? (a / GB_DROP_FACTOR) : a;
+
+            // Supply-headroom differential clip (never wider than +/-vrefd_r)
+            v_clip = vrefd_r;
+            if ((vdda2p5_r - vssa_r) > 0.0) begin
+                v_supply_clip = 2.0 * ((vdda2p5_r - vssa_r) - 2.0 * v_headroom);
+                if (v_supply_clip < 0.0)    v_supply_clip = 0.0;
+                if (v_supply_clip < v_clip) v_clip        = v_supply_clip;
+            end
+
+            if ((ota_alpha2 != 0.0) || (ota_alpha3 != 0.0) || (ota_alpha5 != 0.0)) begin
+                vod_next = apply_ota_nl(vod_ideal, a_eff_dc, stage_gain,
+                                        ota_alpha2, ota_alpha3, ota_alpha5,
+                                        vrefd_r, v_clip);
+            end else begin
+                vod_next = solve_ota_quad_drop(vod_ideal, a_eff_dc, stage_gain,
+                                               ota_gain_drop_db, vrefd_r, v_clip);
+            end
+        end
 
         vid_r <= vid_next;
         vod_r <= vod_next;
         msb   <= msb_next;
         lsb   <= lsb_next;
-        vop_r <= pd ? 0.0 : (vcmo_r + vod_next / 2.0);
-        von_r <= pd ? 0.0 : (vcmo_r - vod_next / 2.0);
+        vop_r <= (pd || !bias_ok) ? 0.0 : (vcmo_r + vod_next / 2.0);
+        von_r <= (pd || !bias_ok) ? 0.0 : (vcmo_r - vod_next / 2.0);
     end
 
 endmodule : adc_1p5b_stage_cal_first
