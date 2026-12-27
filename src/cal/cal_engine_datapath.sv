@@ -8,7 +8,7 @@ module cal_engine_datapath #(
     parameter int DATA_WIDTH    = 16,
     parameter int ACC_WIDTH     = 32,
     parameter int MEAS_CYCLES_W = 4,
-    parameter int STAGE_W       = 3,
+    parameter int STAGE_W       = gigasphere_pkg::STAGE_W,
     parameter int LATENCY_W     = 4,
     parameter int LMS_MU_W      = 4,
     parameter int LMS_ITER_W    = 4

@@ -11,10 +11,10 @@ module adc_tb;
 
     import gigasphere_pkg::*;
 
-    localparam real VREFP = 1.95;
-    localparam real VREFN = 0.45;
-    localparam real VREFD = VREFP - VREFN;  // 1.5 V
-    localparam real VCMO  = 1.20;
+    localparam real VREFP = 2.55;
+    localparam real VREFN = 0.75;
+    localparam real VREFD = VREFP - VREFN;  // 1.8 V -> 3.6 V_pp,diff
+    localparam real VCMO  = 1.65;
 
     int err_cnt = 0;
 
@@ -68,14 +68,13 @@ module adc_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (adc_test_in_p_r),
         .adc_test_in_n_r        (adc_test_in_n_r),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (3.3),
+        .vddd2p5_r              (1.8),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
 
-    // Reconstruct ideal signed 1.5b/stage code from steady-state DC decisions:
-    // vid_est / VREFD = sum_{k=0}^{NUM_STAGES-1} d_k * 0.5 / (NOMINAL_STAGE_GAIN ** k)
+    // Reconstruct ideal signed 17-MDAC + Stage-18 2b flash code:
     function automatic real reconstruct_norm(
         input logic [0:NUM_STAGES-1] m,
         input logic [0:NUM_STAGES-1] l
@@ -83,14 +82,25 @@ module adc_tb;
         real acc = 0.0;
         real weight = 0.5;
         for (int k = 0; k < NUM_STAGES; k++) begin
-            int d;
-            case ({m[k], l[k]})
-                2'b00:   d = -1;
-                2'b01:   d =  0;
-                2'b10:   d =  1;
-                default: d =  0;
-            endcase
-            acc    += real'(d) * weight;
+            if (HAS_FLASH_2B && (k == NUM_STAGES - 1)) begin
+                real qf;
+                case ({m[k], l[k]})
+                    2'b00:   qf = -1.5;
+                    2'b01:   qf = -0.5;
+                    2'b10:   qf =  0.5;
+                    default: qf =  1.5;
+                endcase
+                acc += qf * weight;
+            end else begin
+                int d;
+                case ({m[k], l[k]})
+                    2'b00:   d = -1;
+                    2'b01:   d =  0;
+                    2'b10:   d =  1;
+                    default: d =  0;
+                endcase
+                acc += real'(d) * weight;
+            end
             weight /= NOMINAL_STAGE_GAIN;
         end
         return acc;

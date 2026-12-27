@@ -1,0 +1,5 @@
+build_verilator/
+build_iverilog/
+logs/
+*.fst
+*.vcd

@@ -5,8 +5,9 @@
 //              and optional offset-binary output formatting.
 //==============================================================================
 module correction_logic #(
-    parameter int NUM_STAGES = 15,
-    parameter int DATA_WIDTH = 16
+    parameter int NUM_STAGES   = 15,
+    parameter int DATA_WIDTH   = 16,
+    parameter bit HAS_FLASH_2B = 1'b0
 ) (
     output logic [DATA_WIDTH-1:0] calibrated_adc_out,        // Corrected ADC output
     output logic                  overflow_flag,             // Overflow/underflow clamp active
@@ -40,7 +41,8 @@ module correction_logic #(
     generate
         for (i = 0; i < NUM_STAGES; i++) begin : gen_corr
             correction_cell #(
-                .DATA_WIDTH (DATA_WIDTH)
+                .DATA_WIDTH  (DATA_WIDTH),
+                .IS_FLASH_2B (HAS_FLASH_2B && (i == NUM_STAGES - 1))
             ) u_correction_cell (
                 .sum_out (sum_in[i+1]),
                 .sum_in  (sum_in[i]),

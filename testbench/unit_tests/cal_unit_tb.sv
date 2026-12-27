@@ -30,8 +30,8 @@ module cal_unit_tb;
     logic        adc_force_msb;
     logic        adc_force_lsb;
     logic        adc_caldac_ctrl;
-    logic [0:6]  adc_calibrate_stage;
-    logic [2:0]  current_stage;
+    logic [0:7]  adc_calibrate_stage;
+    logic [3:0]  current_stage;
     logic        clear_regs_internal;
     logic        weight_sel;
     logic        g_sel;
@@ -50,7 +50,7 @@ module cal_unit_tb;
     logic        adc_output_format       = 1'b0;
     logic        enable_overflow_mon     = 1'b1;
     logic [3:0]  meas_cycles             = 4'd1; // 2^1 = 2 cycles
-    logic [2:0]  cal_stages              = 3'd3; // stages 2, 1, 0
+    logic [3:0]  cal_stages              = 4'd3; // stages 2, 1, 0
     logic        calibrate               = 1'b0;
     logic        cal_mode                = 1'b0;
     logic        lms_diag_mode           = 1'b0;
@@ -63,7 +63,7 @@ module cal_unit_tb;
     logic        extern_force_msb        = 1'b0;
     logic        extern_force_lsb        = 1'b0;
     logic        extern_caldac_ctrl      = 1'b0;
-    logic [0:6]  extern_calibrate_stage  = 7'b0;
+    logic [0:7]  extern_calibrate_stage  = 8'b0;
 
     // regfile signals (1 channel, 15 stages, 16-bit)
     logic [7:0]  rf_cfg_bits [0:55];
@@ -73,7 +73,7 @@ module cal_unit_tb;
     logic        rf_read     = 1'b0;
     logic [12:0] rf_raddr    = 13'd0;
     logic        rf_load_def = 1'b0;
-    logic [2:0]  rf_stage_arr [0:0];
+    logic [3:0]  rf_stage_arr [0:0];
     logic [15:0] rf_wdata_arr [0:0];
 
     always_comb begin
@@ -83,7 +83,14 @@ module cal_unit_tb;
         rf_wdata_arr[0] = write_data;
     end
 
-    cal_unit u_dut (
+    cal_unit #(
+        .NUM_STAGES     (15),
+        .NUM_CAL_STAGES (8),
+        .HAS_FLASH_2B   (1'b0),
+        .DATA_WIDTH     (16),
+        .ACC_WIDTH      (32),
+        .STAGE_W        (4)
+    ) u_dut (
         .write_data             (write_data),
         .synced_adc_cal         (synced_adc_cal),
         .synced_msb             (synced_msb),
@@ -328,7 +335,7 @@ module cal_unit_tb;
             lms_diag_mode = 1'b1;
             lms_mu_shift  = 4'd2;
             lms_iters     = 4'd2; // 4 iters per weight => 8 pulses
-            cal_stages    = 3'd1;
+            cal_stages    = 4'd1;
             meas_cycles   = 4'd0;
             calibrate     = 1'b1;
 

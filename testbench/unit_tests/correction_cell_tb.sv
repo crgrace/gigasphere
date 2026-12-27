@@ -13,6 +13,7 @@ module correction_cell_tb;
     always #5 clk = ~clk;
 
     logic [15:0] sum_out;
+    logic [15:0] sum_out_fl;
     logic [15:0] sum_in = 16'h0000;
     logic        msb    = 1'b0;
     logic        lsb    = 1'b1;
@@ -21,6 +22,20 @@ module correction_cell_tb;
 
     correction_cell dut (
         .sum_out (sum_out),
+        .sum_in  (sum_in),
+        .msb     (msb),
+        .lsb     (lsb),
+        .w0      (w0),
+        .w2      (w2),
+        .clk     (clk),
+        .reset_n (reset_n)
+    );
+
+    correction_cell #(
+        .DATA_WIDTH  (16),
+        .IS_FLASH_2B (1'b1)
+    ) dut_flash (
+        .sum_out (sum_out_fl),
         .sum_in  (sum_in),
         .msb     (msb),
         .lsb     (lsb),
@@ -72,6 +87,13 @@ module correction_cell_tb;
         sum_in = 16'hF800; w2 = 16'h1000; msb = 1'b1; lsb = 1'b0;
         tick();
         check("wrap_around", sum_out, 16'h0800);
+
+        // Stage-18 2-bit flash mid-riser mapping (w2 = 0x0100 = 256 -> half=128, 3half=384)
+        sum_in = 16'h1000; w2 = 16'h0100;
+        msb = 1'b0; lsb = 1'b0; tick(); check("flash_00", sum_out_fl, 16'h0E80); // -384
+        msb = 1'b0; lsb = 1'b1; tick(); check("flash_01", sum_out_fl, 16'h0F80); // -128
+        msb = 1'b1; lsb = 1'b0; tick(); check("flash_10", sum_out_fl, 16'h1080); // +128
+        msb = 1'b1; lsb = 1'b1; tick(); check("flash_11", sum_out_fl, 16'h1180); // +384
 
         if (err_cnt == 0) begin
             $display("correction_cell_tb: all checks passed.");

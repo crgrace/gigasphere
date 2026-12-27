@@ -5,11 +5,12 @@
 //              with external ADC calibration/forcing override muxes.
 //==============================================================================
 module cal_unit #(
-    parameter int NUM_STAGES     = 15,
-    parameter int NUM_CAL_STAGES = 7,
-    parameter int DATA_WIDTH     = 16,
-    parameter int ACC_WIDTH      = 32,
-    parameter int STAGE_W        = 3,
+    parameter int NUM_STAGES     = gigasphere_pkg::NUM_STAGES,
+    parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
+    parameter bit HAS_FLASH_2B   = gigasphere_pkg::HAS_FLASH_2B,
+    parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
+    parameter int ACC_WIDTH      = gigasphere_pkg::ACCUM_WIDTH,
+    parameter int STAGE_W        = gigasphere_pkg::STAGE_W,
     parameter int MEAS_CYCLES_W  = 4,
     parameter int LATENCY_W      = (NUM_STAGES >= 16) ? 5 : 4,
     parameter int LMS_MU_W       = 4,
@@ -89,8 +90,12 @@ module cal_unit #(
         adc_force_refn  = extern_force_refn;
         adc_force_cm    = extern_force_cm    || force_cm;
 
+        // Map active calibration enable directly by stage index (0..NUM_CAL_STAGES-1)
+        // so configurable cal_stages < NUM_CAL_STAGES always targets the exact stage
+        // without bit-position skew between [NUM_CAL_STAGES-1:0] and [0:NUM_CAL_STAGES-1].
         for (int i = 0; i < NUM_CAL_STAGES; i++) begin
-            adc_calibrate_stage[i] = extern_calibrate_stage[i] || calibrate_stage[i];
+            adc_calibrate_stage[i] = extern_calibrate_stage[i]
+                                   || ((calibrate_stage != '0) && (i == int'(current_stage)));
         end
     end
 
@@ -160,8 +165,9 @@ module cal_unit #(
     );
 
     correction_logic #(
-        .NUM_STAGES (NUM_STAGES),
-        .DATA_WIDTH (DATA_WIDTH)
+        .NUM_STAGES   (NUM_STAGES),
+        .DATA_WIDTH   (DATA_WIDTH),
+        .HAS_FLASH_2B (HAS_FLASH_2B)
     ) u_correction_logic (
         .calibrated_adc_out  (calibrated_adc_out),
         .overflow_flag       (overflow_flag),

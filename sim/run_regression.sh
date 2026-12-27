@@ -32,6 +32,8 @@ ALL_TESTS=(
     "gigasphere_top_tb"
     "gigasphere_crv_tb"
     "gigasphere_ota_nl_tb"
+    "nl_mode1_sd_tb"
+    "gigasphere_dual_nl_tb"
 )
 
 if [[ $# -gt 0 ]]; then

@@ -15,6 +15,26 @@ module pkg_smoke_tb;
             $error("TEST_FAILED: Expected NUM_STAGES == 18, got %0d", NUM_STAGES);
             $finish;
         end
+        if (NUM_MDAC_STAGES !== 17) begin
+            $error("TEST_FAILED: Expected NUM_MDAC_STAGES == 17, got %0d", NUM_MDAC_STAGES);
+            $finish;
+        end
+        if (HAS_FLASH_2B !== 1'b1) begin
+            $error("TEST_FAILED: Expected HAS_FLASH_2B == 1");
+            $finish;
+        end
+        if (NUM_CAL_STAGES !== 8) begin
+            $error("TEST_FAILED: Expected NUM_CAL_STAGES == 8, got %0d", NUM_CAL_STAGES);
+            $finish;
+        end
+        if (STAGE_W !== 4) begin
+            $error("TEST_FAILED: Expected STAGE_W == 4, got %0d", STAGE_W);
+            $finish;
+        end
+        if (VREFD_NOM != 1.80) begin
+            $error("TEST_FAILED: Expected VREFD_NOM == 1.80, got %0.3f", VREFD_NOM);
+            $finish;
+        end
         if (EXT_ADDR_W !== 13) begin
             $error("TEST_FAILED: Expected EXT_ADDR_W == 13, got %0d", EXT_ADDR_W);
             $finish;

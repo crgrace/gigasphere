@@ -26,14 +26,14 @@ module external_interface_tb;
 
     logic [15:0] core_clear_regs = 16'd0;
     logic [15:0] core_we         = 16'd0;
-    logic [2:0]  core_stage      [0:15];
+    logic [3:0]  core_stage      [0:15];
     logic [15:0] core_weight_sel = 16'd0;
     logic [15:0] core_g_sel      = 16'd0;
     logic [15:0] core_o_sel      = 16'd0;
     logic [23:0] core_wdata      [0:15];
     logic [15:0] core_busy       = 16'd0;
     logic [15:0] core_overflow   = 16'd0;
-    logic [2:0]  cal_stages      = 3'd2;
+    logic [3:0]  cal_stages      = 4'd2;
     logic        load_calib_defaults  = 1'b0;
     logic        load_config_defaults = 1'b0;
     logic        core_diag_we         = 1'b0;
@@ -171,7 +171,7 @@ module external_interface_tb;
         logic [23:0] rd24;
 
         for (int c = 0; c < 16; c++) begin
-            core_stage[c] = 3'd0;
+            core_stage[c] = 4'd0;
             core_wdata[c] = 24'd0;
         end
 
@@ -203,7 +203,7 @@ module external_interface_tb;
         // 3. Native 1-cycle core calibration write & SPI status/diag readback
         core_busy[15]       = 1'b1;
         @(posedge clk);
-        core_stage[15]      = 3'd3;
+        core_stage[15]      = 4'd3;
         core_weight_sel[15] = 1'b1;
         core_wdata[15]      = 24'h44_5566;
         core_we[15]         = 1'b1;

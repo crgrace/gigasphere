@@ -16,11 +16,11 @@
 //                             diag (80..95), or per-ch status (96..111)
 //==============================================================================
 module regfile #(
-    parameter int NUM_CHANNELS   = gigasphere_pkg::NUM_CHANNELS,
-    parameter int NUM_STAGES     = gigasphere_pkg::NUM_STAGES,
-    parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
-    parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
-    parameter int  STAGE_W        = 3,
+    parameter int  NUM_CHANNELS   = gigasphere_pkg::NUM_CHANNELS,
+    parameter int  NUM_STAGES     = gigasphere_pkg::NUM_STAGES,
+    parameter int  DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
+    parameter int  NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
+    parameter int  STAGE_W        = gigasphere_pkg::STAGE_W,
     parameter int  EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W,
     parameter real NOMINAL_RADIX  = gigasphere_pkg::NOMINAL_STAGE_GAIN
 ) (
@@ -128,10 +128,12 @@ module regfile #(
         cfg_defaults[CMOS_REF_5] = 8'hFF;
         cfg_defaults[CMOS_REF_6] = 8'hFF;
         cfg_defaults[CAL_0]      = 8'h00;
-        cfg_defaults[CAL_1]      = 8'h7F;
+        cfg_defaults[CAL_1]      = 8'h78; // meas_cycles=4'hF, cal_stages[2:0]=3'd0 (MSB in CAL_8[7] -> 8)
         cfg_defaults[CAL_2]      = 8'h00;
         cfg_defaults[CAL_CH_EN_LO] = 8'hFF;
         cfg_defaults[CAL_CH_EN_HI] = 8'hFF;
+        cfg_defaults[CAL_5]      = 8'h04; // [3:0] nl_cal_stages=4, [4] nl_cal_mode=0 (PWL), [5] nl_cal_en=0
+        cfg_defaults[CAL_8]      = 8'h80; // [7] cal_stages[3]=1 -> default 8 calibrated stages
         cfg_defaults[OVERFLOW]   = 8'h01;
         cfg_defaults[BACKEND_0]  = 8'h04;
         cfg_defaults[BACKEND_1]  = 8'h10;
@@ -167,7 +169,7 @@ module regfile #(
             done_padded[c]      = cal_done[c];
             ovf_padded[c]       = overflow_sticky[c];
             ch_status_padded[c] = {overflow_sticky[c], cal_done[c], core_busy[c],
-                                   2'b00, core_stage[c]};
+                                   {(5 - STAGE_W){1'b0}}, core_stage[c]};
         end
     end : addr_and_status_decode
 

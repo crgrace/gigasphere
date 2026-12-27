@@ -29,14 +29,14 @@ module regfile_tb;
 
     logic [15:0] core_clear_regs = 16'd0;
     logic [15:0] core_we         = 16'd0;
-    logic [2:0]  core_stage      [0:15];
+    logic [3:0]  core_stage      [0:15];
     logic [15:0] core_weight_sel = 16'd0;
     logic [15:0] core_g_sel      = 16'd0;
     logic [15:0] core_o_sel      = 16'd0;
     logic [23:0] core_wdata      [0:15];
     logic [15:0] core_busy       = 16'd0;
     logic [15:0] core_overflow   = 16'd0;
-    logic [2:0]  cal_stages      = 3'd3;
+    logic [3:0]  cal_stages      = 4'd3;
     logic        load_calib_defaults  = 1'b0;
     logic        load_config_defaults = 1'b0;
     logic        core_diag_we         = 1'b0;
@@ -137,7 +137,9 @@ module regfile_tb;
 
         // 1. Default config & weights across channels (ch 0 & ch 15)
         check8 ("def_BUFFER",    config_bits[0],  8'hA3);
-        check8 ("def_CAL_1",     config_bits[32], 8'h7F);
+        check8 ("def_CAL_1",     config_bits[32], 8'h78);
+        check8 ("def_CAL_5",     config_bits[36], 8'h04);
+        check8 ("def_CAL_8",     config_bits[39], 8'h80);
         check8 ("def_CH_EN_LO",  config_bits[34], 8'hFF);
         check8 ("def_CH_EN_HI",  config_bits[35], 8'hFF);
         check24("def_w2_ch0_s0",  w2[0][0],  24'h20_0000);
@@ -146,13 +148,13 @@ module regfile_tb;
         check24("def_w0_ch15_s17", w0[15][17], -24'sd38);
 
         // 2. Simultaneous 1-cycle 24-bit core writes on ch 0, ch 7, ch 15
-        core_stage[0]       = 3'd1;
+        core_stage[0]       = 4'd1;
         core_weight_sel[0]  = 1'b0;
         core_wdata[0]       = 24'hAB_CDEF;
-        core_stage[7]       = 3'd2;
+        core_stage[7]       = 4'd2;
         core_weight_sel[7]  = 1'b1;
         core_wdata[7]       = 24'h12_3456;
-        core_stage[15]      = 3'd0;
+        core_stage[15]      = 4'd0;
         core_g_sel[15]      = 1'b1;
         core_wdata[15]      = 24'h3F_7040;
         core_we             = 16'b1000_0000_1000_0001;
@@ -187,7 +189,7 @@ module regfile_tb;
 
         // 5. Core-writeable status registers: BUSY, DONE (W1C), OVF (W1C), CH_STATUS
         core_busy     = 16'h0103; // ch 0, 1, 8 busy
-        core_stage[8] = 3'd5;
+        core_stage[8] = 4'd5;
         tick();
         host_read(13'h1040, r8); check8("status_busy_lo", r8, 8'h03);
         host_read(13'h1041, r8); check8("status_busy_hi", r8, 8'h01);

@@ -13,10 +13,10 @@ module gigasphere_top_tb;
 
     localparam int  ADDR_W   = EXT_ADDR_W;   // 13
     localparam int  DATA_W   = WEIGHT_WIDTH; // 24
-    localparam real VREFP    = 1.95;
-    localparam real VREFN    = 0.45;
-    localparam real VREFD    = VREFP - VREFN; // 1.5 V
-    localparam real VCMO     = 1.20;
+    localparam real VREFP    = VREFP_NOM;  // 2.55 V
+    localparam real VREFN    = VREFN_NOM;  // 0.75 V
+    localparam real VREFD    = VREFP - VREFN; // 1.80 V -> 3.6 V_pp,diff
+    localparam real VCMO     = VCMO_NOM;   // 1.65 V
 
     int err_cnt = 0;
 
@@ -91,8 +91,8 @@ module gigasphere_top_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (VCMO),
         .adc_test_in_n_r        (VCMO),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (VDDA_NOM),
+        .vddd2p5_r              (VDDD_NOM),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
@@ -125,8 +125,8 @@ module gigasphere_top_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (VCMO),
         .adc_test_in_n_r        (VCMO),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (VDDA_NOM),
+        .vddd2p5_r              (VDDD_NOM),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
@@ -325,9 +325,10 @@ module gigasphere_top_tb;
             err_cnt++;
         end
 
-        // 2. Mode A: Simultaneous 2-ch Proportional LMS (CAL_2=0x52, CAL_1=0x07, CAL_0=0x41)
+        // 2. Mode A: Simultaneous 2-ch Proportional LMS (8 cal stages via CAL_8[7]=1, CAL_1=0x00)
+        spi_write(13'h1027, 8'h80); // CAL_8[7]=1 -> cal_stages[3]=1
         spi_write(13'h1021, 8'h52);
-        spi_write(13'h1020, 8'h07);
+        spi_write(13'h1020, 8'h00); // cal_stages=8, meas_cycles=0
         run_cal_spi(8'h41, 8'h40, 16'h0003);
 
         // Check core-writeable status & W1C over SPI
@@ -386,10 +387,11 @@ module gigasphere_top_tb;
             err_cnt++;
         end
 
-        // 4. Mode C: Restore ch0 cap_mm=0.05, reload defaults, run Direct Averaging
+        // 4. Mode C: Restore ch0 cap_mm=0.05, reload defaults, run Direct Averaging (configurable 7 stages: CAL_8[7]=0)
         u_adc_ch0.gen_stage[0].gen_first.u_stage.cap_mm = 0.05;
         spi_write(13'h101F, 8'h02); // load_calib_defaults = 1
         spi_write(13'h101F, 8'h00);
+        spi_write(13'h1027, 8'h00); // CAL_8[7]=0 -> cal_stages[3]=0
         spi_write(13'h1020, 8'h17); // cal_stages=7, meas_cycles=2
         run_cal_spi(8'h01, 8'h00, 16'h0003);
 
@@ -511,23 +513,23 @@ module gigasphere_top_tb;
         end
 
         // 7. Raw-decision output mux (ADC_1[7:6]) & manual stage-force decode (FORCE_0)
-        // Verify FORCE_0[4:0] one-hot decode on adc_calibrate_stage[0][0:6]
+        // Verify FORCE_0[4:0] one-hot decode on adc_calibrate_stage[0][0:7] (8 cal stages)
         spi_write(13'h102C, 8'h01); // extern_force_enable=1, stage=0
         #1;
-        if (adc_calibrate_stage[0] !== 7'b100_0000) begin
-            $error("FAIL [FORCE_0 st0]: got %b, expected 1000000", adc_calibrate_stage[0]);
+        if (adc_calibrate_stage[0] !== 8'b1000_0000) begin
+            $error("FAIL [FORCE_0 st0]: got %b, expected 10000000", adc_calibrate_stage[0]);
             err_cnt++;
         end
         spi_write(13'h102C, 8'h0D); // extern_force_enable=1, stage=3 (3<<2 | 1 = 0x0D)
         #1;
-        if (adc_calibrate_stage[0] !== 7'b000_1000) begin
-            $error("FAIL [FORCE_0 st3]: got %b, expected 0001000", adc_calibrate_stage[0]);
+        if (adc_calibrate_stage[0] !== 8'b0001_0000) begin
+            $error("FAIL [FORCE_0 st3]: got %b, expected 00010000", adc_calibrate_stage[0]);
             err_cnt++;
         end
-        spi_write(13'h102C, 8'h1D); // extern_force_enable=1, stage=7 -> all zero
+        spi_write(13'h102C, 8'h1D); // extern_force_enable=1, stage=7 (8th cal stage!)
         #1;
-        if (adc_calibrate_stage[0] !== 7'b000_0000) begin
-            $error("FAIL [FORCE_0 st7]: got %b, expected 0000000", adc_calibrate_stage[0]);
+        if (adc_calibrate_stage[0] !== 8'b0000_0001) begin
+            $error("FAIL [FORCE_0 st7]: got %b, expected 00000001", adc_calibrate_stage[0]);
             err_cnt++;
         end
 

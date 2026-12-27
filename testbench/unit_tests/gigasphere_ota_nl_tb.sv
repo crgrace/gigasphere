@@ -13,10 +13,10 @@ module gigasphere_ota_nl_tb;
 
     localparam int  ADDR_W = EXT_ADDR_W;   // 13
     localparam int  DATA_W = WEIGHT_WIDTH; // 24
-    localparam real VREFP  = 1.95;
-    localparam real VREFN  = 0.45;
-    localparam real VREFD  = VREFP - VREFN; // 1.5 V
-    localparam real VCMO   = 1.20;
+    localparam real VREFP  = VREFP_NOM;  // 2.55 V
+    localparam real VREFN  = VREFN_NOM;  // 0.75 V
+    localparam real VREFD  = VREFP - VREFN; // 1.80 V -> 3.6 V_pp,diff
+    localparam real VCMO   = VCMO_NOM;   // 1.65 V
 
     int err_cnt = 0;
 
@@ -80,8 +80,8 @@ module gigasphere_ota_nl_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (VCMO),
         .adc_test_in_n_r        (VCMO),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (VDDA_NOM),
+        .vddd2p5_r              (VDDD_NOM),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
@@ -144,7 +144,7 @@ module gigasphere_ota_nl_tb;
             4:  begin u_adc.gen_stage[4].gen_cal.u_stage.a       = a0; u_adc.gen_stage[4].gen_cal.u_stage.ota_gain_drop_db       = drop_db; end
             5:  begin u_adc.gen_stage[5].gen_cal.u_stage.a       = a0; u_adc.gen_stage[5].gen_cal.u_stage.ota_gain_drop_db       = drop_db; end
             6:  begin u_adc.gen_stage[6].gen_cal.u_stage.a       = a0; u_adc.gen_stage[6].gen_cal.u_stage.ota_gain_drop_db       = drop_db; end
-            7:  begin u_adc.gen_stage[7].gen_backend.u_stage.a   = a0; u_adc.gen_stage[7].gen_backend.u_stage.ota_gain_drop_db   = drop_db; end
+            7:  begin u_adc.gen_stage[7].gen_cal.u_stage.a       = a0; u_adc.gen_stage[7].gen_cal.u_stage.ota_gain_drop_db       = drop_db; end
             8:  begin u_adc.gen_stage[8].gen_backend.u_stage.a   = a0; u_adc.gen_stage[8].gen_backend.u_stage.ota_gain_drop_db   = drop_db; end
             9:  begin u_adc.gen_stage[9].gen_backend.u_stage.a   = a0; u_adc.gen_stage[9].gen_backend.u_stage.ota_gain_drop_db   = drop_db; end
             10: begin u_adc.gen_stage[10].gen_backend.u_stage.a  = a0; u_adc.gen_stage[10].gen_backend.u_stage.ota_gain_drop_db  = drop_db; end
@@ -154,8 +154,7 @@ module gigasphere_ota_nl_tb;
             14: begin u_adc.gen_stage[14].gen_backend.u_stage.a  = a0; u_adc.gen_stage[14].gen_backend.u_stage.ota_gain_drop_db  = drop_db; end
             15: begin u_adc.gen_stage[15].gen_backend.u_stage.a  = a0; u_adc.gen_stage[15].gen_backend.u_stage.ota_gain_drop_db  = drop_db; end
             16: begin u_adc.gen_stage[16].gen_backend.u_stage.a  = a0; u_adc.gen_stage[16].gen_backend.u_stage.ota_gain_drop_db  = drop_db; end
-            17: begin u_adc.gen_stage[17].gen_backend.u_stage.a  = a0; u_adc.gen_stage[17].gen_backend.u_stage.ota_gain_drop_db  = drop_db; end
-            default: ;
+            default: ; // Stage 17 is 2-bit flash backend (no OTA)
         endcase
     endtask
 
@@ -292,6 +291,7 @@ module gigasphere_ota_nl_tb;
         repeat (24) @(posedge clk_adc);
 
         spi_write(13'h1022, 8'h01); // enable ch0
+        spi_write(13'h1027, 8'h00); // CAL_8[7]=0
         spi_write(13'h1020, 8'h07); // cal_stages=7, meas_cycles=0
 
         $display("================================================================================");

@@ -9,7 +9,7 @@ module external_interface #(
     parameter int NUM_STAGES     = gigasphere_pkg::NUM_STAGES,
     parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
     parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
-    parameter int STAGE_W        = 3,
+    parameter int STAGE_W        = gigasphere_pkg::STAGE_W,
     parameter int EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W
 ) (
     output logic [7:0]                config_bits [0:55],

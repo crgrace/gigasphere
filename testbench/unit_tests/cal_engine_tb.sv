@@ -22,8 +22,8 @@ module cal_engine_tb;
     logic        force_msb;
     logic        force_lsb;
     logic        caldac_ctrl;
-    logic [6:0]  calibrate_stage;
-    logic [2:0]  current_stage;
+    logic [7:0]  calibrate_stage;
+    logic [3:0]  current_stage;
     logic        weight_sel;
     logic        g_sel;
     logic        o_sel;
@@ -33,7 +33,7 @@ module cal_engine_tb;
     logic [15:0] adc_output;
     logic [15:0] current_weight;
     logic [3:0]  meas_cycles   = 4'd2;  // 2^2 = 4 samples per measurement
-    logic [2:0]  cal_stages    = 3'd3;  // calibrate 3 stages (2, 1, 0)
+    logic [3:0]  cal_stages    = 4'd3;  // calibrate 3 stages (2, 1, 0)
     logic        calibrate     = 1'b0;
     logic        cal_mode      = 1'b0;
     logic        lms_sign_only = 1'b0;
@@ -101,7 +101,7 @@ module cal_engine_tb;
     always_comb begin
         int k;
         adc_output = 16'd0;
-        if (current_stage < 3'd3) begin
+        if (current_stage < 4'd3) begin
             current_weight = weight_sel ? cap_w2[current_stage] : cap_w0[current_stage];
         end else begin
             current_weight = 16'd0;
@@ -111,10 +111,10 @@ module cal_engine_tb;
             adc_output = 16'd12000;
         end else if (force_cm) begin
             adc_output = 16'd500;
-        end else if (calibrate_stage != 7'b0) begin
-            k = (calibrate_stage == 7'b0000001) ? 0 :
-                (calibrate_stage == 7'b0000010) ? 1 :
-                (calibrate_stage == 7'b0000100) ? 2 : 0;
+        end else if (calibrate_stage != 8'b0) begin
+            k = (calibrate_stage == 8'b0000_0001) ? 0 :
+                (calibrate_stage == 8'b0000_0010) ? 1 :
+                (calibrate_stage == 8'b0000_0100) ? 2 : 0;
             if (cal_mode) begin
                 if (!caldac_ctrl) begin
                     adc_output = ({force_msb, force_lsb} == 2'b01)
@@ -255,7 +255,7 @@ module cal_engine_tb;
         lms_sign_only = 1'b0;
         lms_mu_shift  = 4'd1;  // step = 1/2
         lms_iters     = 4'd4;  // 16 iterations
-        cal_stages    = 3'd1;
+        cal_stages    = 4'd1;
         meas_cycles   = 4'd0;
         calibrate     = 1'b1;
 
@@ -300,7 +300,7 @@ module cal_engine_tb;
         lms_sign_only = 1'b0;
         lms_mu_shift  = 4'd1; // step = 1/2
         lms_iters     = 4'd3; // 8 iterations
-        cal_stages    = 3'd1;
+        cal_stages    = 4'd1;
         meas_cycles   = 4'd0;
         calibrate     = 1'b1;
 

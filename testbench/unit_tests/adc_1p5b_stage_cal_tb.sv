@@ -7,10 +7,10 @@ module adc_1p5b_stage_cal_tb;
     timeunit 1ns;
     timeprecision 10ps;
 
-    localparam real VREFP = 1.95;
-    localparam real VREFN = 0.45;
-    localparam real VREFD = VREFP - VREFN;  // 1.5 V
-    localparam real VCMO  = 1.20;
+    localparam real VREFP = 2.55;
+    localparam real VREFN = 0.75;
+    localparam real VREFD = VREFP - VREFN;  // 1.8 V -> 3.6 V_pp,diff
+    localparam real VCMO  = 1.65;
     localparam real TOL   = 1e-6;
 
     int err_cnt = 0;
@@ -19,8 +19,8 @@ module adc_1p5b_stage_cal_tb;
     logic clk = 1'b0;
     always #5 clk = ~clk;
 
-    real vdda = 2.4;
-    real vddd = 2.4;
+    real vdda = 3.3;
+    real vddd = 1.8;
     real vssa = 0.0;
     real vssd = 0.0;
 
@@ -182,18 +182,19 @@ module adc_1p5b_stage_cal_tb;
         real vod_lin, vod_nl_pos, vod_nl_neg, vod_ideal_nl, a_eff_chk, residual;
 
         // 1. Test adc_1p5b_stage (G=1.9) across all 3 regions, exact boundaries, & clamping
-        // Region 00: vid = -0.6 V (< -0.375 V) -> vod = 1.9*(-0.6) + 0.95*1.5 = +0.285 V
-        be_vip = VCMO - 0.3; be_vin = VCMO + 0.3;
+        // Region 00: vid = -0.4*VREFD (< -0.25*VREFD) -> vod = 1.9*(-0.4*VREFD) + 0.95*VREFD = +0.19*VREFD
+        be_vip = VCMO - 0.2 * VREFD; be_vin = VCMO + 0.2 * VREFD;
         step_clock();
         check_bits("be_region_00", {be_msb, be_lsb}, 2'b00);
-        check_real("be_vod_00", be_vop - be_von, 0.285, TOL);
+        check_real("be_vod_00", be_vop - be_von, 0.19 * VREFD, TOL);
         check_real("be_vcm_00", (be_vop + be_von) / 2.0, VCMO, TOL);
 
-        // Exact lower boundary: vid = -vrefd/4 = -0.375 V -> region 01, vod = -0.7125 V
-        be_vip = VCMO - 0.1875; be_vin = VCMO + 0.1875;
+        // Exact lower boundary: vid = -vrefd/4 -> region 01, vod = -0.475*VREFD
+        // (+1e-12 avoids IEEE-754 rounding of 1.65-0.225-1.875 to -0.45 - 2e-16)
+        be_vip = VCMO - 0.125 * VREFD + 1e-12; be_vin = VCMO + 0.125 * VREFD;
         step_clock();
         check_bits("be_boundary_vth1", {be_msb, be_lsb}, 2'b01);
-        check_real("be_vod_vth1", be_vop - be_von, -0.7125, TOL);
+        check_real("be_vod_vth1", be_vop - be_von, -0.475 * VREFD, TOL);
 
         // Region 01 center: vid = 0.0 V -> vod = 0.0 V
         be_vip = VCMO; be_vin = VCMO;
@@ -201,20 +202,20 @@ module adc_1p5b_stage_cal_tb;
         check_bits("be_region_01", {be_msb, be_lsb}, 2'b01);
         check_real("be_vod_01", be_vop - be_von, 0.0, TOL);
 
-        // Exact upper boundary: vid = +vrefd/4 = +0.375 V -> region 10, vod = -0.7125 V
-        be_vip = VCMO + 0.1875; be_vin = VCMO - 0.1875;
+        // Exact upper boundary: vid = +vrefd/4 -> region 10, vod = -0.475*VREFD
+        be_vip = VCMO + 0.125 * VREFD + 1e-12; be_vin = VCMO - 0.125 * VREFD;
         step_clock();
         check_bits("be_boundary_vth2", {be_msb, be_lsb}, 2'b10);
-        check_real("be_vod_vth2", be_vop - be_von, -0.7125, TOL);
+        check_real("be_vod_vth2", be_vop - be_von, -0.475 * VREFD, TOL);
 
-        // Region 10: vid = +0.6 V -> vod = 1.9*(0.6) - 0.95*1.5 = -0.285 V
-        be_vip = VCMO + 0.3; be_vin = VCMO - 0.3;
+        // Region 10: vid = +0.4*VREFD -> vod = -0.19*VREFD
+        be_vip = VCMO + 0.2 * VREFD; be_vin = VCMO - 0.2 * VREFD;
         step_clock();
         check_bits("be_region_10", {be_msb, be_lsb}, 2'b10);
-        check_real("be_vod_10", be_vop - be_von, -0.285, TOL);
+        check_real("be_vod_10", be_vop - be_von, -0.19 * VREFD, TOL);
 
-        // Saturation clamp: vid = +2.0 V -> 1.9*(2.0)-0.95*1.5 = +2.375 V, clamped to +1.5 V
-        be_vip = VCMO + 1.0; be_vin = VCMO - 1.0;
+        // Saturation clamp: vid = +1.33*VREFD -> clamped to +VREFD
+        be_vip = VCMO + 0.665 * VREFD; be_vin = VCMO - 0.665 * VREFD;
         step_clock();
         check_bits("be_clamp_hi", {be_msb, be_lsb}, 2'b10);
         check_real("be_vod_clamp_hi", be_vop - be_von, VREFD, TOL);
@@ -282,13 +283,13 @@ module adc_1p5b_stage_cal_tb;
         check_real("s0_fcm_vod", s0_vop - s0_von, 0.0, TOL);
         s0_fcm = 1'b0;
 
-        // adc_testmode -> uses adc_test_in_p_r - adc_test_in_n_r = +0.5 V -> 10, vod = 1.9*0.5 - 0.95*1.5 = -0.475 V
-        s0_testp = VCMO + 0.25; s0_testn = VCMO - 0.25;
+        // adc_testmode -> uses adc_test_in_p_r - adc_test_in_n_r = +VREFD/3 -> 10, vod = (1.9/3 - 0.95)*VREFD
+        s0_testp = VCMO + VREFD / 6.0; s0_testn = VCMO - VREFD / 6.0;
         s0_test  = 1'b1;
         step_clock();
         check_bits("s0_test_bits", {s0_msb, s0_lsb}, 2'b10);
         vod_got = s0_vop - s0_von;
-        check_real("s0_test_vod", vod_got, -0.475, TOL);
+        check_real("s0_test_vod", vod_got, (1.9 / 3.0 - 0.95) * VREFD, TOL);
         s0_test  = 1'b0;
 
         // 4. Test quadratic OTA nonlinearity model on u_cal_stage (A0=500, drop=20 dB)

@@ -9,6 +9,7 @@
 module adc #(
     parameter int  NUM_STAGES            = gigasphere_pkg::NUM_STAGES,
     parameter int  NUM_CAL_STAGES        = gigasphere_pkg::NUM_CAL_STAGES,
+    parameter bit  HAS_FLASH_2B          = gigasphere_pkg::HAS_FLASH_2B,
     parameter real STAGE_GAIN_INIT       = gigasphere_pkg::NOMINAL_STAGE_GAIN,
     parameter real OTA_GAIN_DROP_DB_INIT = 0.0
 ) (
@@ -166,6 +167,22 @@ module adc #(
                     .vddd2p5_r        (vddd2p5_r),
                     .vssa_r           (vssa_r),
                     .vssd_r           (vssd_r)
+                );
+            end else if (HAS_FLASH_2B && (i == NUM_STAGES - 1)) begin : gen_flash
+                adc_2b_flash u_stage (
+                    .msb       (msb[i]),
+                    .lsb       (lsb[i]),
+                    .clk       (stage_clk),
+                    .pd        (pd),
+                    .vip_r     (vop_r[i]),
+                    .vin_r     (von_r[i]),
+                    .vrefp_r   (vrefp_r),
+                    .vrefn_r   (vrefn_r),
+                    .vcmo_r    (vcmo_r),
+                    .vdda2p5_r (vdda2p5_r),
+                    .vddd2p5_r (vddd2p5_r),
+                    .vssa_r    (vssa_r),
+                    .vssd_r    (vssd_r)
                 );
             end else begin : gen_backend
                 adc_1p5b_stage #(

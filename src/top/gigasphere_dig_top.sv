@@ -6,13 +6,17 @@
 //              (default 16 ch, 18 stages, 24-bit weights).
 //==============================================================================
 module gigasphere_dig_top #(
-    parameter int NUM_CHANNELS   = gigasphere_pkg::NUM_CHANNELS,
-    parameter int NUM_STAGES     = gigasphere_pkg::NUM_STAGES,
-    parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
-    parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
-    parameter int ACC_WIDTH      = gigasphere_pkg::ACCUM_WIDTH,
-    parameter int EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W,
-    parameter int LATENCY_W      = (NUM_STAGES >= 16) ? 5 : 4
+    parameter int NUM_CHANNELS        = gigasphere_pkg::NUM_CHANNELS,
+    parameter int NUM_STAGES          = gigasphere_pkg::NUM_STAGES,
+    parameter int NUM_CAL_STAGES      = gigasphere_pkg::NUM_CAL_STAGES,
+    parameter int STAGE_W             = gigasphere_pkg::STAGE_W,
+    parameter bit HAS_FLASH_2B        = gigasphere_pkg::HAS_FLASH_2B,
+    parameter bit ENABLE_NL_MODE0_PWL = 1'b1,
+    parameter bit ENABLE_NL_MODE1_SD  = 1'b1,
+    parameter int DATA_WIDTH          = gigasphere_pkg::WEIGHT_WIDTH,
+    parameter int ACC_WIDTH           = gigasphere_pkg::ACCUM_WIDTH,
+    parameter int EXT_ADDR_W          = gigasphere_pkg::EXT_ADDR_W,
+    parameter int LATENCY_W           = (NUM_STAGES >= 16) ? 5 : 4
 ) (
     // Per-channel ADC digital interfaces
     output logic [DATA_WIDTH-1:0]     synced_adc_cal [0:NUM_CHANNELS-1],
@@ -20,6 +24,12 @@ module gigasphere_dig_top #(
     output logic [0:NUM_STAGES-1]     synced_lsb [0:NUM_CHANNELS-1],
     output logic [NUM_CHANNELS-1:0]   lms_diag_valid,
     output logic [NUM_CHANNELS-1:0]   busy,
+    // Dual-mode nonlinear calibration status & Sigma-Delta DAC outputs
+    output logic                      sd_dac_bit,
+    output logic                      sd_cal_active,
+    output logic                      nl_busy,
+    output logic                      nl_done,
+    output logic                      nl_sat_warn,
     output logic [NUM_CHANNELS-1:0]   adc_force_refp,
     output logic [NUM_CHANNELS-1:0]   adc_force_refn,
     output logic [NUM_CHANNELS-1:0]   adc_force_cm,
@@ -58,7 +68,16 @@ module gigasphere_dig_top #(
     logic        lms_sign_only;
     logic        lms_diag_mode;
     logic [1:0]  adc_output_select;
-    logic [2:0]  cal_stages;
+    logic [STAGE_W-1:0] cal_stages_raw;
+    logic [STAGE_W-1:0] cal_stages;
+    logic [3:0]         nl_cal_stages_raw;
+    logic [3:0]         nl_cal_stages;
+    logic               nl_cal_mode;       // 0: PWL OTA NL cal, 1: Sigma-Delta DAC Legendre/LUT
+    logic               nl_cal_en;         // 1: enable nonlinear calibration
+    logic               nl_cal_start;      // 1: start selected nonlinear cal
+    logic [3:0]         sd_n_steps_log2;   // Mode 1 ramp steps (2^k)
+    logic [15:0]        sd_n_settle;       // Mode 1 settle dwell cycles
+    logic [3:0]         sd_avg_log2;       // Mode 1 avg samples (2^k)
     logic [3:0]  meas_cycles;
     logic [3:0]  lms_mu_shift;
     logic [3:0]  lms_iters;
@@ -78,9 +97,14 @@ module gigasphere_dig_top #(
     // Per-channel calibration -> regfile interconnect
     logic [NUM_CHANNELS-1:0] clear_regs_internal;
     logic [NUM_CHANNELS-1:0] core_clear_regs;
-    logic [2:0]              core_stage      [0:NUM_CHANNELS-1];
+    logic [STAGE_W-1:0]      core_stage      [0:NUM_CHANNELS-1];
     logic [DATA_WIDTH-1:0]   core_wdata      [0:NUM_CHANNELS-1];
     logic [DATA_WIDTH-1:0]   cal_unit_adc_out [0:NUM_CHANNELS-1];
+    logic signed [DATA_WIDTH-1:0] nl_d_lin    [0:NUM_CHANNELS-1];
+    logic signed [DATA_WIDTH-1:0] nl_adc_out  [0:NUM_CHANNELS-1];
+    logic signed [DATA_WIDTH-1:0] nl_fs_half  [0:NUM_CHANNELS-1];
+    logic signed [23:0]           nl_j_qtr    [0:NUM_CHANNELS-1];
+    logic signed [23:0]           nl_j_zero   [0:NUM_CHANNELS-1];
     logic [NUM_CHANNELS-1:0] cal_unit_diag_valid;
     logic [NUM_CHANNELS-1:0] core_weight_sel;
     logic [NUM_CHANNELS-1:0] core_g_sel;
@@ -101,9 +125,26 @@ module gigasphere_dig_top #(
 
         adc_output_select     = config_bits[ADC_1][7:6];
 
-        cal_stages            = config_bits[CAL_1][2:0];
+        cal_stages_raw        = {config_bits[CAL_8][7], config_bits[CAL_1][2:0]};
+        cal_stages            = (int'(cal_stages_raw) > NUM_CAL_STAGES)
+                              ? STAGE_W'(NUM_CAL_STAGES)
+                              : cal_stages_raw;
         meas_cycles           = config_bits[CAL_1][6:3];
         lms_diag_mode         = config_bits[CAL_1][7];
+
+        // Dual-mode nonlinear calibration config (CAL_5..CAL_7)
+        nl_cal_stages_raw     = config_bits[CAL_5][3:0];
+        nl_cal_stages         = (int'(nl_cal_stages_raw) > NUM_CAL_STAGES)
+                              ? 4'(NUM_CAL_STAGES)
+                              : nl_cal_stages_raw;
+        nl_cal_mode           = config_bits[CAL_5][4];
+        nl_cal_en             = config_bits[CAL_5][5];
+        nl_cal_start          = config_bits[CAL_5][6];
+        sd_n_steps_log2       = (config_bits[CAL_6][3:0] == 4'd0) ? 4'd8 : config_bits[CAL_6][3:0];
+        sd_avg_log2           = config_bits[CAL_6][7:4];
+        sd_n_settle           = (config_bits[CAL_7] == 8'h00)
+                              ? 16'd32
+                              : {4'd0, config_bits[CAL_7], 4'd0};
 
         lms_mu_shift          = config_bits[CAL_2][3:0];
         lms_iters             = config_bits[CAL_2][7:4];
@@ -138,6 +179,7 @@ module gigasphere_dig_top #(
         .NUM_STAGES     (NUM_STAGES),
         .DATA_WIDTH     (DATA_WIDTH),
         .NUM_CAL_STAGES (NUM_CAL_STAGES),
+        .STAGE_W        (STAGE_W),
         .EXT_ADDR_W     (EXT_ADDR_W)
     ) u_external_interface (
         .config_bits          (config_bits),
@@ -172,6 +214,8 @@ module gigasphere_dig_top #(
             cal_unit #(
                 .NUM_STAGES     (NUM_STAGES),
                 .NUM_CAL_STAGES (NUM_CAL_STAGES),
+                .HAS_FLASH_2B   (HAS_FLASH_2B),
+                .STAGE_W        (STAGE_W),
                 .DATA_WIDTH     (DATA_WIDTH),
                 .ACC_WIDTH      (ACC_WIDTH),
                 .LATENCY_W      (LATENCY_W)
@@ -229,6 +273,48 @@ module gigasphere_dig_top #(
         end : gen_ch
     endgenerate
 
+    //--------------------------------------------------------------------------
+    // Separable Dual-Mode Nonlinear Calibration Subsystem
+    //   Mode 0 (CAL_5[4]=0): PWL OTA NL cal     (ENABLE_NL_MODE0_PWL)
+    //   Mode 1 (CAL_5[4]=1): Sigma-Delta LUT    (ENABLE_NL_MODE1_SD)
+    //--------------------------------------------------------------------------
+    always_comb begin : nl_in_map
+        for (int c = 0; c < NUM_CHANNELS; c++) begin
+            nl_d_lin[c]   = $signed(cal_unit_adc_out[c]);
+            nl_fs_half[c] = 24'sd4194304;
+            nl_j_qtr[c]   = 24'sd0;
+            nl_j_zero[c]  = 24'sd0;
+        end
+    end : nl_in_map
+
+    nl_cal_mux_top #(
+        .NUM_CHANNELS        (NUM_CHANNELS),
+        .DATA_WIDTH          (DATA_WIDTH),
+        .ENABLE_NL_MODE0_PWL (ENABLE_NL_MODE0_PWL),
+        .ENABLE_NL_MODE1_SD  (ENABLE_NL_MODE1_SD)
+    ) u_nl_cal (
+        .nl_adc_out      (nl_adc_out),
+        .nl_busy         (nl_busy),
+        .nl_done         (nl_done),
+        .nl_sat_warn     (nl_sat_warn),
+        .sd_dac_bit      (sd_dac_bit),
+        .sd_cal_active   (sd_cal_active),
+        .nl_cal_en       (nl_cal_en),
+        .nl_cal_mode     (nl_cal_mode),
+        .nl_cal_start    (nl_cal_start),
+        .nl_cal_stages   (nl_cal_stages),
+        .ch_mask         (cal_ch_en[NUM_CHANNELS-1:0]),
+        .sd_n_steps_log2 (sd_n_steps_log2),
+        .sd_n_settle     (sd_n_settle),
+        .sd_avg_log2     (sd_avg_log2),
+        .d_lin           (nl_d_lin),
+        .fs_half         (nl_fs_half),
+        .j_qtr           (nl_j_qtr),
+        .j_zero          (nl_j_zero),
+        .clk             (clk),
+        .reset_n         (reset_n)
+    );
+
     // Top-level output select mux (calibrated/LMS diag vs raw stage decisions)
     always_comb begin : output_mux
         for (int c = 0; c < NUM_CHANNELS; c++) begin
@@ -238,7 +324,9 @@ module gigasphere_dig_top #(
                 2'b10:   synced_adc_cal[c][NUM_STAGES-1:0] = synced_lsb[c];
                 2'b11:   synced_adc_cal[c][NUM_STAGES-1:0] = synced_msb[c];
                 default: begin
-                    synced_adc_cal[c] = cal_unit_adc_out[c];
+                    synced_adc_cal[c] = (nl_cal_en && !(cal_mode && lms_diag_mode && busy[c]))
+                                      ? unsigned'(nl_adc_out[c])
+                                      : cal_unit_adc_out[c];
                     lms_diag_valid[c] = cal_unit_diag_valid[c];
                 end
             endcase

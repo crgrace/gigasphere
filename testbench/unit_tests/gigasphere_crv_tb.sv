@@ -19,10 +19,10 @@ module gigasphere_crv_tb;
 
     localparam int  ADDR_W = EXT_ADDR_W;   // 13
     localparam int  DATA_W = WEIGHT_WIDTH; // 24
-    localparam real VREFP  = 1.95;
-    localparam real VREFN  = 0.45;
-    localparam real VREFD  = VREFP - VREFN; // 1.5 V
-    localparam real VCMO   = 1.20;
+    localparam real VREFP  = VREFP_NOM;  // 2.55 V
+    localparam real VREFN  = VREFN_NOM;  // 0.75 V
+    localparam real VREFD  = VREFP - VREFN; // 1.80 V -> 3.6 V_pp,diff
+    localparam real VCMO   = VCMO_NOM;   // 1.65 V
 
     int err_cnt = 0;
 
@@ -98,8 +98,8 @@ module gigasphere_crv_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (VCMO),
         .adc_test_in_n_r        (VCMO),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (VDDA_NOM),
+        .vddd2p5_r              (VDDD_NOM),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
@@ -132,8 +132,8 @@ module gigasphere_crv_tb;
         .ibias_50u_source_adc_r (50e-6),
         .adc_test_in_p_r        (VCMO),
         .adc_test_in_n_r        (VCMO),
-        .vdda2p5_r              (2.4),
-        .vddd2p5_r              (2.4),
+        .vdda2p5_r              (VDDA_NOM),
+        .vddd2p5_r              (VDDD_NOM),
         .vssa_r                 (0.0),
         .vssd_r                 (0.0)
     );
@@ -502,10 +502,12 @@ module gigasphere_crv_tb;
             measure_inl_2ch(16, 1'b0, pre0, pre1);
 
             if (use_lms) begin
+                spi_async_write(13'h1027, 8'h00, 83.0); // CAL_8[7]=0
                 spi_async_write(13'h1021, 8'h52, 83.0); // 32 iters, mu=2^-2
                 spi_async_write(13'h1020, 8'h07, 83.0); // cal_stages=7, meas_cycles=0
                 run_cal_async_spi(8'h41, 8'h40, 16'h0003, 83.0);
             end else begin
+                spi_async_write(13'h1027, 8'h00, 83.0); // CAL_8[7]=0
                 spi_async_write(13'h1020, 8'h07, 83.0); // cal_stages=7, meas_cycles=0
                 run_cal_async_spi(8'h01, 8'h00, 16'h0003, 83.0);
             end
@@ -605,6 +607,7 @@ module gigasphere_crv_tb;
             // is unbiased, then apply randomized output format for readout/INL checks.
             cal0_val = {1'b0, cfg.cal_mode, 2'b00, 1'b0, 2'b00, 1'b1};
 
+            spi_async_write(13'h1027, 8'h00, cfg.sclk_half_ns); // CAL_8[7]=0 -> cal_stages=7
             spi_async_write(13'h1020, cal1_val, cfg.sclk_half_ns);
             spi_async_write(13'h1021, cal2_val, cfg.sclk_half_ns);
             run_cal_async_spi(cal0_val, (cal0_val & 8'hFE), {14'd0, cfg.ch_mask}, cfg.sclk_half_ns);

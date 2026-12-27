@@ -17,12 +17,12 @@ module cal_engine_datapath_tb;
     logic        stage_cnt_zero;
     logic        cycle_cnt_zero;
     logic        iter_cnt_zero;
-    logic [2:0]  current_stage;
+    logic [3:0]  current_stage;
 
     logic [15:0] adc_output        = 16'h0000;
     logic [15:0] current_weight    = 16'h0000;
     logic [3:0]  meas_cycles       = 4'd0;
-    logic [2:0]  cal_stages        = 3'd0;
+    logic [3:0]  cal_stages        = 4'd0;
     logic [3:0]  lms_mu_shift      = 4'd0;
     logic [3:0]  lms_iters         = 4'd0;
     logic        lms_sign_only     = 1'b0;
@@ -114,17 +114,17 @@ module cal_engine_datapath_tb;
         reset_n = 1'b1;
 
         // 1. Stage counter load & decrement (cal_stages = 4)
-        cal_stages = 3'd4;
+        cal_stages = 4'd4;
         ld_calbits = 1'b1;
         tick();
         ld_calbits = 1'b0;
-        check("stage_loaded_4", {29'd0, current_stage},  32'd4);
+        check("stage_loaded_4", {28'd0, current_stage},  32'd4);
         check("stage_not_zero", {31'd0, stage_cnt_zero}, 32'd0);
 
         stage_cnt_en = 1'b1;
         for (int s = 3; s >= 0; s--) begin
             tick();
-            check("stage_dec", {29'd0, current_stage}, 32'(s));
+            check("stage_dec", {28'd0, current_stage}, 32'(s));
         end
         stage_cnt_en = 1'b0;
         check("stage_reached_zero", {31'd0, stage_cnt_zero}, 32'd1);
@@ -208,15 +208,15 @@ module cal_engine_datapath_tb;
         check("acc_clr_beat_alu_en", {16'd0, write_data}, 32'd0);
 
         // clear_stage_cnt beats ld_calbits & stage_cnt_en; ld_calbits beats stage_cnt_en
-        cal_stages      = 3'd6;
+        cal_stages      = 4'd8;
         ld_calbits      = 1'b1;
         stage_cnt_en    = 1'b1;
         clear_stage_cnt = 1'b1;
         tick();
-        check("stg_clr_beats_ld_en", {29'd0, current_stage}, 32'd0);
+        check("stg_clr_beats_ld_en", {28'd0, current_stage}, 32'd0);
         clear_stage_cnt = 1'b0;
         tick();
-        check("stg_ld_beats_en", {29'd0, current_stage}, 32'd6);
+        check("stg_ld_beats_en", {28'd0, current_stage}, 32'd8);
         ld_calbits   = 1'b0;
         stage_cnt_en = 1'b0;
 

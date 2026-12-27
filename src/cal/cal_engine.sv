@@ -7,8 +7,8 @@
 module cal_engine #(
     parameter int DATA_WIDTH     = 16,
     parameter int ACC_WIDTH      = 32,
-    parameter int NUM_CAL_STAGES = 7,
-    parameter int STAGE_W        = 3,
+    parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
+    parameter int STAGE_W        = gigasphere_pkg::STAGE_W,
     parameter int MEAS_CYCLES_W  = 4,
     parameter int LATENCY_W      = 4,
     parameter int LMS_MU_W       = 4,
