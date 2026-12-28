@@ -29,6 +29,9 @@ module cal_engine #(
     output logic                      o_sel,           // 1: write offset measurement
     output logic                      write,           // Write strobe to CL regfile
     output logic                      lms_diag_valid,  // 1-cycle strobe when diag weight emitted
+    output logic                      step_paused,     // 1: paused in STEP_PAUSE
+    output logic [1:0]                step_phase,      // Current calibration phase
+    output logic                      step_sub,        // Current sub-step
     input  logic [DATA_WIDTH-1:0]     adc_output,      // Measured ADC data word
     input  logic [DATA_WIDTH-1:0]     current_weight,  // Current weight for LMS update
     input  logic [MEAS_CYCLES_W-1:0]  meas_cycles,     // Log2 averaging cycles
@@ -39,6 +42,9 @@ module cal_engine #(
     input  logic                      lms_diag_mode,   // 1: pause 1 cycle to stream LMS weights
     input  logic [LMS_MU_W-1:0]       lms_mu_shift,    // Log2 inverse LMS step size
     input  logic [LMS_ITER_W-1:0]     lms_iters,       // Log2 LMS iterations
+    input  logic                      ph_offset_cal_vcm_en, // 1: assert stg0 cal_en during PH_OFFSET
+    input  logic                      cal_step_mode,        // 1: single-step pause mode
+    input  logic                      cal_step_go,          // 1-cycle resume pulse
     input  logic                      clk,             // Calibration engine clock
     input  logic                      reset_n          // Asynchronous active-low reset
 );
@@ -67,8 +73,16 @@ module cal_engine #(
     logic       iter_cnt_en;
 
     always_comb begin
-        if (cal_stage_en) begin
-            calibrate_stage = NUM_CAL_STAGES'(1) << (cal_stages - current_stage - STAGE_W'(1));
+        // Fixed stage-select mapping (audit fix):
+        //   cal_engine outputs [NUM_CAL_STAGES-1:0] connected positionally to
+        //   ascending [0:NUM_CAL_STAGES-1] in cal_unit. Using NUM_CAL_STAGES-1
+        //   instead of cal_stages-1 ensures adc_calibrate_stage[current_stage]==1
+        //   for ALL cal_stages <= NUM_CAL_STAGES (bit-identical when equal).
+        if (cal_stage_en && (int'(current_stage) < NUM_CAL_STAGES)) begin
+            calibrate_stage = NUM_CAL_STAGES'(1) << (NUM_CAL_STAGES - 1 - int'(current_stage));
+        end else if (ph_offset_cal_vcm_en && force_cm) begin
+            // Assert Stage 0 calibrate_stage during PH_OFFSET so SW_VCM_P/N closes
+            calibrate_stage = NUM_CAL_STAGES'(1) << (NUM_CAL_STAGES - 1);
         end else begin
             calibrate_stage = '0;
         end
@@ -105,9 +119,14 @@ module cal_engine #(
         .cycle_cnt_en      (cycle_cnt_en),
         .iter_cnt_en       (iter_cnt_en),
         .write             (write),
+        .step_paused       (step_paused),
+        .step_phase        (step_phase),
+        .step_sub          (step_sub),
         .calibrate         (calibrate),
         .cal_mode          (cal_mode),
         .lms_diag_mode     (lms_diag_mode),
+        .cal_step_mode     (cal_step_mode),
+        .cal_step_go       (cal_step_go),
         .latency_cnt_max   (latency_cnt_max),
         .stage_cnt_zero    (stage_cnt_zero),
         .cycle_cnt_zero    (cycle_cnt_zero),

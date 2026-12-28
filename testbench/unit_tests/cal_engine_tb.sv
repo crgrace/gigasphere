@@ -81,10 +81,11 @@ module cal_engine_tb;
         .cal_mode        (cal_mode),
         .lms_sign_only   (lms_sign_only),
         .lms_diag_mode   (lms_diag_mode),
-        .lms_mu_shift    (lms_mu_shift),
-        .lms_iters       (lms_iters),
-        .clk             (clk),
-        .reset_n         (reset_n)
+        .lms_mu_shift         (lms_mu_shift),
+        .lms_iters            (lms_iters),
+        .ph_offset_cal_vcm_en (1'b0),
+        .clk                  (clk),
+        .reset_n              (reset_n)
     );
 
     // Behavioral ADC stub returning distinct deterministic values per stage/mode:
@@ -112,9 +113,9 @@ module cal_engine_tb;
         end else if (force_cm) begin
             adc_output = 16'd500;
         end else if (calibrate_stage != 7'b0) begin
-            k = (calibrate_stage == 7'b0000001) ? 0 :
-                (calibrate_stage == 7'b0000010) ? 1 :
-                (calibrate_stage == 7'b0000100) ? 2 : 0;
+            k = (calibrate_stage == 7'b0010000) ? 0 :
+                (calibrate_stage == 7'b0100000) ? 1 :
+                (calibrate_stage == 7'b1000000) ? 2 : 0;
             if (cal_mode) begin
                 if (!caldac_ctrl) begin
                     adc_output = ({force_msb, force_lsb} == 2'b01)

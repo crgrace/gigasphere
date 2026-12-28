@@ -34,9 +34,14 @@ module cal_engine_fsm (
     output logic       cycle_cnt_en,      // Enable cycle counter
     output logic       iter_cnt_en,       // Enable LMS iteration counter
     output logic       write,             // Write strobe to register file
+    output logic       step_paused,       // 1: paused in STEP_PAUSE awaiting cal_step_go
+    output logic [1:0] step_phase,        // Current phase (0=W0,1=W2,2=GAIN,3=OFFSET)
+    output logic       step_sub,          // Current sub-step
     input  logic       calibrate,         // Start calibration command
     input  logic       cal_mode,          // 0: direct averaging, 1: iterative LMS
     input  logic       lms_diag_mode,     // 1: pause 1 cycle to stream LMS weights
+    input  logic       cal_step_mode,     // 1: pause after each WRITE_EN for SPI debug
+    input  logic       cal_step_go,       // 1-cycle pulse to resume from STEP_PAUSE
     input  logic       latency_cnt_max,   // Latency counter reached max
     input  logic       stage_cnt_zero,    // Stage counter reached zero
     input  logic       cycle_cnt_zero,    // Cycle counter reached zero
@@ -55,7 +60,8 @@ module cal_engine_fsm (
         WRITE_LD     = 4'd6,
         WRITE_EN     = 4'd7,
         DONE         = 4'd8,
-        DIAG_OUT     = 4'd9
+        DIAG_OUT     = 4'd9,
+        STEP_PAUSE   = 4'd10
     } state_t;
 
     typedef enum logic [1:0] {
@@ -68,6 +74,9 @@ module cal_engine_fsm (
     state_t state, next_state;
     phase_t phase, next_phase;
     logic   sub_step, next_sub_step;
+
+    assign step_phase = phase;
+    assign step_sub   = sub_step;
 
     always_ff @(posedge clk or negedge reset_n) begin : state_reg
         if (!reset_n) begin
@@ -135,12 +144,50 @@ module cal_engine_fsm (
             end
 
             WRITE_EN: begin
-                if (cal_mode && lms_diag_mode &&
+                if (cal_step_mode) begin
+                    next_state    = STEP_PAUSE;
+                    next_phase    = phase;
+                    next_sub_step = 1'b0;
+                end else if (cal_mode && lms_diag_mode &&
                     ((phase == PH_W0) || (phase == PH_W2))) begin
                     next_state    = DIAG_OUT;
                     next_phase    = phase;
                     next_sub_step = 1'b0;
                 end else begin
+                    unique case (phase)
+                        PH_W0: begin
+                            next_state    = WAIT_LATENCY;
+                            next_sub_step = 1'b0;
+                            if (!cal_mode || iter_cnt_zero) begin
+                                next_phase = PH_W2;
+                            end
+                        end
+                        PH_W2: begin
+                            next_sub_step = 1'b0;
+                            if (cal_mode && !iter_cnt_zero) begin
+                                next_state = WAIT_LATENCY;
+                            end else if (stage_cnt_zero) begin
+                                next_state = WAIT_LATENCY;
+                                next_phase = PH_GAIN;
+                            end else begin
+                                next_state = STAGE_START;
+                                next_phase = PH_W0;
+                            end
+                        end
+                        PH_GAIN: begin
+                            next_state    = WAIT_LATENCY;
+                            next_phase    = PH_OFFSET;
+                            next_sub_step = 1'b0;
+                        end
+                        PH_OFFSET: begin
+                            next_state = DONE;
+                        end
+                    endcase
+                end
+            end
+
+            STEP_PAUSE: begin
+                if (!cal_step_mode || cal_step_go) begin
                     unique case (phase)
                         PH_W0: begin
                             next_state    = WAIT_LATENCY;
@@ -237,8 +284,10 @@ module cal_engine_fsm (
             cycle_cnt_en      <= 1'b0;
             iter_cnt_en       <= 1'b0;
             write             <= 1'b0;
+            step_paused       <= 1'b0;
         end else begin
             // Registered defaults
+            step_paused       <= (next_state == STEP_PAUSE);
             force_cal         <= 2'b00;
             force_refp        <= 1'b0;
             force_cm          <= 1'b0;

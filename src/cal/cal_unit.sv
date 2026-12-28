@@ -63,7 +63,23 @@ module cal_unit #(
     input  logic                      clk1,                   // Phase 1 ADC clock
     input  logic                      clk2,                   // Phase 2 ADC clock
     input  logic                      clk,                    // System clock
-    input  logic                      reset_n                 // Synchronous/async active-low reset
+    input  logic                      reset_n,                // Synchronous/async active-low reset
+    // Optional 180 nm audit extensions
+    input  logic                      ph_offset_cal_vcm_en,
+    input  logic [DATA_WIDTH-1:0]     adc_offset,
+    input  logic                      offset_corr_en,
+    input  logic                      last_stage_2bit_en,
+    input  logic                      nl_corr_en,
+    input  logic [3:0]                nl_stage_en,
+    input  logic [47:0]               nl_c3_pk,
+    input  logic [47:0]               nl_c5_pk,
+    input  logic [47:0]               nl_c7_pk,
+    // Single-step debug ports
+    output logic                      step_paused,
+    output logic [1:0]                step_phase,
+    output logic                      step_sub,
+    input  logic                      cal_step_mode,
+    input  logic                      cal_step_go
 );
 
     logic [0:NUM_STAGES-1]     msb_internal;
@@ -153,10 +169,16 @@ module cal_unit #(
         .cal_mode        (cal_mode),
         .lms_sign_only   (lms_sign_only),
         .lms_diag_mode   (lms_diag_mode),
-        .lms_mu_shift    (lms_mu_shift),
-        .lms_iters       (lms_iters),
-        .clk             (clk2),
-        .reset_n         (reset_n)
+        .lms_mu_shift         (lms_mu_shift),
+        .lms_iters            (lms_iters),
+        .ph_offset_cal_vcm_en (ph_offset_cal_vcm_en),
+        .step_paused          (step_paused),
+        .step_phase           (step_phase),
+        .step_sub             (step_sub),
+        .cal_step_mode        (cal_step_mode),
+        .cal_step_go          (cal_step_go),
+        .clk                  (clk2),
+        .reset_n              (reset_n)
     );
 
     correction_logic #(
@@ -174,7 +196,15 @@ module cal_unit #(
         .enable_overflow_mon (enable_overflow_mon),
         .clk1                (clk1),
         .clk2                (clk2),
-        .reset_n             (reset_n)
+        .reset_n             (reset_n),
+        .adc_offset          (adc_offset),
+        .offset_corr_en      (offset_corr_en),
+        .last_stage_2bit_en  (last_stage_2bit_en),
+        .nl_corr_en          (nl_corr_en),
+        .nl_stage_en         (nl_stage_en),
+        .nl_c3_pk            (nl_c3_pk),
+        .nl_c5_pk            (nl_c5_pk),
+        .nl_c7_pk            (nl_c7_pk)
     );
 
     data_capture #(

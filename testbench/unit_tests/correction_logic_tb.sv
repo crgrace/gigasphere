@@ -38,7 +38,15 @@ module correction_logic_tb;
         .enable_overflow_mon (enable_overflow_mon),
         .clk1                (clk1),
         .clk2                (clk2),
-        .reset_n             (reset_n)
+        .reset_n             (reset_n),
+        .adc_offset          ('0),
+        .offset_corr_en      (1'b0),
+        .last_stage_2bit_en  (1'b0),
+        .nl_corr_en          (1'b0),
+        .nl_stage_en         (4'h0),
+        .nl_c3_pk            ('0),
+        .nl_c5_pk            ('0),
+        .nl_c7_pk            ('0)
     );
 
     task automatic set_ideal_weights();

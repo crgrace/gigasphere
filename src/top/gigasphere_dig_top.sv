@@ -11,8 +11,11 @@ module gigasphere_dig_top #(
     parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
     parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
     parameter int ACC_WIDTH      = gigasphere_pkg::ACCUM_WIDTH,
-    parameter int EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W,
-    parameter int LATENCY_W      = (NUM_STAGES >= 16) ? 5 : 4
+    parameter int  EXT_ADDR_W           = gigasphere_pkg::EXT_ADDR_W,
+    parameter int  LATENCY_W            = (NUM_STAGES >= 16) ? 5 : 4,
+    parameter int  STAGE_W              = (NUM_CAL_STAGES >= 8) ? 4 : 3,
+    parameter bit  HYBRID_180NM_WEIGHTS = 1'b0,
+    parameter real BACKEND_RADIX        = 2.0
 ) (
     // Per-channel ADC digital interfaces
     output logic [DATA_WIDTH-1:0]     synced_adc_cal [0:NUM_CHANNELS-1],
@@ -38,7 +41,14 @@ module gigasphere_dig_top #(
     input  logic                      posi,
     // System clock & reset
     input  logic                      clk,
-    input  logic                      reset_n
+    input  logic                      reset_n,
+    // Analog & Digital Test-Bus outputs (pure outputs -> backward-compatible with all existing TBs)
+    output logic                      dmon_out0,
+    output logic                      dmon_out1,
+    output logic                      dmon_en_out,
+    output logic                      dmon_lvds_en_out,
+    output logic [7:0]                amon_cfg0_out,
+    output logic [7:0]                amon_cfg1_out
 );
 
     `include "config_word_defs.sv"
@@ -46,6 +56,44 @@ module gigasphere_dig_top #(
     logic [7:0]            config_bits [0:55];
     logic [DATA_WIDTH-1:0] w0 [0:NUM_CHANNELS-1][0:NUM_STAGES-1];
     logic [DATA_WIDTH-1:0] w2 [0:NUM_CHANNELS-1][0:NUM_STAGES-1];
+    logic [DATA_WIDTH-1:0] adc_offset_bus [0:NUM_CHANNELS-1];
+    logic [47:0]           nl_c3_pk_bus   [0:NUM_CHANNELS-1];
+    logic [47:0]           nl_c5_pk_bus   [0:NUM_CHANNELS-1];
+    logic [47:0]           nl_c7_pk_bus   [0:NUM_CHANNELS-1];
+    logic [11:0]           lut_rho_bus    [0:15];
+    logic [11:0]           lut_c3_bus     [0:15];
+    logic [11:0]           lut_c5_bus     [0:15];
+    logic [11:0]           lut_c7_bus     [0:15];
+
+    // Test-bus & diagnostic interconnect
+    logic [7:0]            tb_cfg_bits [0:7];
+    logic                  snap_trig_pulse;
+    logic                  snap_fifo_pop;
+    logic                  diag_clear_pulse;
+    logic                  cal_step_go_pulse;
+    logic                  cal_step_mode;
+    logic                  snap_fifo_en;
+    logic [3:0]            diag_ch_sel;
+    logic [15:0]           snap_stride;
+    logic [DATA_WIDTH-1:0] snap_adc_word;
+    logic [NUM_STAGES-1:0] snap_msb_word;
+    logic [NUM_STAGES-1:0] snap_lsb_word;
+    logic [DATA_WIDTH-1:0] diag_min_word;
+    logic [DATA_WIDTH-1:0] diag_max_word;
+    logic [NUM_STAGES-1:0] stage_d00_word;
+    logic [NUM_STAGES-1:0] stage_d01_word;
+    logic [NUM_STAGES-1:0] stage_d10_word;
+    logic [NUM_STAGES-1:0] stage_b11_word;
+    logic [4:0]            fifo_count_w;
+    logic                  fifo_ovf_w;
+    logic [NUM_CHANNELS-1:0] ch_step_paused;
+    logic [1:0]              ch_step_phase [0:NUM_CHANNELS-1];
+    logic [NUM_CHANNELS-1:0] ch_step_sub;
+    logic [DATA_WIDTH-1:0]   step_meas_hold;
+    logic [7:0]              step_status_byte;
+    logic [7:0]              step_meta_byte;
+    logic [15:0]             ring_osc_cnt_w;
+    logic                    ring_osc_pulse_w;
 
     // Decoded global configuration signals
     logic        calibrate;
@@ -58,7 +106,12 @@ module gigasphere_dig_top #(
     logic        lms_sign_only;
     logic        lms_diag_mode;
     logic [1:0]  adc_output_select;
-    logic [2:0]  cal_stages;
+    logic [STAGE_W-1:0] cal_stages;
+    logic        ph_offset_cal_vcm_en;
+    logic        offset_corr_en;
+    logic        last_stage_2bit_en;
+    logic        nl_corr_en;
+    logic [3:0]  nl_stage_en;
     logic [3:0]  meas_cycles;
     logic [3:0]  lms_mu_shift;
     logic [3:0]  lms_iters;
@@ -78,7 +131,7 @@ module gigasphere_dig_top #(
     // Per-channel calibration -> regfile interconnect
     logic [NUM_CHANNELS-1:0] clear_regs_internal;
     logic [NUM_CHANNELS-1:0] core_clear_regs;
-    logic [2:0]              core_stage      [0:NUM_CHANNELS-1];
+    logic [STAGE_W-1:0]      core_stage      [0:NUM_CHANNELS-1];
     logic [DATA_WIDTH-1:0]   core_wdata      [0:NUM_CHANNELS-1];
     logic [DATA_WIDTH-1:0]   cal_unit_adc_out [0:NUM_CHANNELS-1];
     logic [NUM_CHANNELS-1:0] cal_unit_diag_valid;
@@ -101,9 +154,22 @@ module gigasphere_dig_top #(
 
         adc_output_select     = config_bits[ADC_1][7:6];
 
-        cal_stages            = config_bits[CAL_1][2:0];
+        cal_stages            = (STAGE_W > 3)
+                              ? STAGE_W'({config_bits[CAL_8][7], config_bits[CAL_1][2:0]})
+                              : STAGE_W'(config_bits[CAL_1][2:0]);
         meas_cycles           = config_bits[CAL_1][6:3];
         lms_diag_mode         = config_bits[CAL_1][7];
+
+        nl_corr_en            = config_bits[CAL_5][1];
+        ph_offset_cal_vcm_en  = config_bits[CAL_5][6];
+        offset_corr_en        = config_bits[CAL_5][6];
+        last_stage_2bit_en    = config_bits[CAL_8][5];
+        unique case (config_bits[CAL_5][5:4])
+            2'b01:   nl_stage_en = 4'b0001;
+            2'b10:   nl_stage_en = 4'b0011;
+            2'b11:   nl_stage_en = 4'b0111;
+            default: nl_stage_en = 4'b1111;
+        endcase
 
         lms_mu_shift          = config_bits[CAL_2][3:0];
         lms_iters             = config_bits[CAL_2][7:4];
@@ -131,14 +197,46 @@ module gigasphere_dig_top #(
             core_clear_regs[ch] = clear_regs_internal[ch] || extern_clear_regs;
             calibrate_ch[ch]    = calibrate && cal_ch_en[ch];
         end
+
+        // Test-bus & diagnostic decodes
+        amon_cfg0_out    = config_bits[MONITOR];
+        amon_cfg1_out    = tb_cfg_bits[AMON_1 - 56];
+        cal_step_mode    = tb_cfg_bits[STEP_CTRL - 56][0];
+        snap_fifo_en     = tb_cfg_bits[STEP_CTRL - 56][6];
+        diag_ch_sel      = tb_cfg_bits[DIAG_SEL - 56][3:0];
+        snap_stride      = {tb_cfg_bits[SNAP_STRIDE_HI - 56], tb_cfg_bits[SNAP_STRIDE_LO - 56]};
+        dmon_en_out      = tb_cfg_bits[DMON_0_CFG - 56][7];
+        dmon_lvds_en_out = tb_cfg_bits[DMON_1_CFG - 56][7];
+
+        begin
+            int dc;
+            dc = (int'(diag_ch_sel) < NUM_CHANNELS) ? int'(diag_ch_sel) : 0;
+            step_status_byte = {ch_step_paused[dc], 7'd0};
+            step_meta_byte   = {1'b0, ch_step_phase[dc], ch_step_sub[dc], 4'(core_stage[dc])};
+        end
     end
 
+    // Hold last written calibration weight for STEP_PAUSE SPI inspection
+    always_ff @(posedge clk or negedge reset_n) begin : step_meas_reg
+        if (!reset_n) begin
+            step_meas_hold <= '0;
+        end else begin
+            automatic int dc = (int'(diag_ch_sel) < NUM_CHANNELS) ? int'(diag_ch_sel) : 0;
+            if (core_we[dc]) begin
+                step_meas_hold <= core_wdata[dc];
+            end
+        end
+    end : step_meas_reg
+
     external_interface #(
-        .NUM_CHANNELS   (NUM_CHANNELS),
-        .NUM_STAGES     (NUM_STAGES),
-        .DATA_WIDTH     (DATA_WIDTH),
-        .NUM_CAL_STAGES (NUM_CAL_STAGES),
-        .EXT_ADDR_W     (EXT_ADDR_W)
+        .NUM_CHANNELS         (NUM_CHANNELS),
+        .NUM_STAGES           (NUM_STAGES),
+        .DATA_WIDTH           (DATA_WIDTH),
+        .NUM_CAL_STAGES       (NUM_CAL_STAGES),
+        .STAGE_W              (STAGE_W),
+        .EXT_ADDR_W           (EXT_ADDR_W),
+        .HYBRID_180NM_WEIGHTS (HYBRID_180NM_WEIGHTS),
+        .BACKEND_RADIX        (BACKEND_RADIX)
     ) u_external_interface (
         .config_bits          (config_bits),
         .w0                   (w0),
@@ -163,7 +261,34 @@ module gigasphere_dig_top #(
         .cs_n                 (cs_n),
         .posi                 (posi),
         .clk                  (clk),
-        .reset_n              (reset_n)
+        .reset_n              (reset_n),
+        .adc_offset_out       (adc_offset_bus),
+        .nl_c3_pk_out         (nl_c3_pk_bus),
+        .nl_c5_pk_out         (nl_c5_pk_bus),
+        .nl_c7_pk_out         (nl_c7_pk_bus),
+        .lut_rho_out          (lut_rho_bus),
+        .lut_c3_out           (lut_c3_bus),
+        .lut_c5_out           (lut_c5_bus),
+        .lut_c7_out           (lut_c7_bus),
+        .tb_cfg_bits          (tb_cfg_bits),
+        .snap_trig_pulse      (snap_trig_pulse),
+        .snap_fifo_pop        (snap_fifo_pop),
+        .diag_clear_pulse     (diag_clear_pulse),
+        .cal_step_go_pulse    (cal_step_go_pulse),
+        .snap_adc_in          (snap_adc_word),
+        .snap_msb_in          (snap_msb_word),
+        .snap_lsb_in          (snap_lsb_word),
+        .diag_min_in          (diag_min_word),
+        .diag_max_in          (diag_max_word),
+        .stage_d00_in         (stage_d00_word),
+        .stage_d01_in         (stage_d01_word),
+        .stage_d10_in         (stage_d10_word),
+        .stage_b11_in         (stage_b11_word),
+        .fifo_status_in       ({fifo_ovf_w, 2'b00, fifo_count_w}),
+        .step_status_in       (step_status_byte),
+        .step_meta_in         (step_meta_byte),
+        .step_meas_in         (step_meas_hold),
+        .ring_osc_cnt_in      (ring_osc_cnt_w)
     );
 
     genvar ch;
@@ -174,6 +299,7 @@ module gigasphere_dig_top #(
                 .NUM_CAL_STAGES (NUM_CAL_STAGES),
                 .DATA_WIDTH     (DATA_WIDTH),
                 .ACC_WIDTH      (ACC_WIDTH),
+                .STAGE_W        (STAGE_W),
                 .LATENCY_W      (LATENCY_W)
             ) u_cal_unit (
                 .write_data             (core_wdata[ch]),
@@ -224,10 +350,99 @@ module gigasphere_dig_top #(
                 .clk1                   (clk1[ch]),
                 .clk2                   (clk2[ch]),
                 .clk                    (clk),
-                .reset_n                (reset_n)
+                .reset_n                (reset_n),
+                .ph_offset_cal_vcm_en   (ph_offset_cal_vcm_en),
+                .adc_offset             (adc_offset_bus[ch]),
+                .offset_corr_en         (offset_corr_en),
+                .last_stage_2bit_en     (last_stage_2bit_en),
+                .nl_corr_en             (nl_corr_en),
+                .nl_stage_en            (nl_stage_en),
+                .nl_c3_pk               (nl_c3_pk_bus[ch]),
+                .nl_c5_pk               (nl_c5_pk_bus[ch]),
+                .nl_c7_pk               (nl_c7_pk_bus[ch]),
+                .step_paused            (ch_step_paused[ch]),
+                .step_phase             (ch_step_phase[ch]),
+                .step_sub               (ch_step_sub[ch]),
+                .cal_step_mode          (cal_step_mode),
+                .cal_step_go            (cal_step_go_pulse)
             );
         end : gen_ch
     endgenerate
+
+    // LVDS-free SPI Snapshot + 16x24b SNAP_STRIDE FIFO + Min/Max + Stage Coverage
+    snap_capture_fifo #(
+        .NUM_CHANNELS (NUM_CHANNELS),
+        .NUM_STAGES   (NUM_STAGES),
+        .DATA_WIDTH   (DATA_WIDTH),
+        .FIFO_DEPTH   (16)
+    ) u_snap_capture_fifo (
+        .snap_adc_out        (snap_adc_word),
+        .snap_msb_out        (snap_msb_word),
+        .snap_lsb_out        (snap_lsb_word),
+        .diag_min_code       (diag_min_word),
+        .diag_max_code       (diag_max_word),
+        .stage_d00_seen      (stage_d00_word),
+        .stage_d01_seen      (stage_d01_word),
+        .stage_d10_seen      (stage_d10_word),
+        .stage_bubble11_seen (stage_b11_word),
+        .fifo_count          (fifo_count_w),
+        .fifo_ovf_sticky     (fifo_ovf_w),
+        .synced_adc_cal      (synced_adc_cal),
+        .synced_msb          (synced_msb),
+        .synced_lsb          (synced_lsb),
+        .diag_ch_sel         (diag_ch_sel),
+        .snap_trig_pulse     (snap_trig_pulse),
+        .snap_fifo_en        (snap_fifo_en),
+        .snap_fifo_pop       (snap_fifo_pop),
+        .snap_stride         (snap_stride),
+        .diag_clear_pulse    (diag_clear_pulse),
+        .clk                 (clk),
+        .reset_n             (reset_n)
+    );
+
+    // Process / Cryo-Speed Ring-Oscillator Counter
+    ring_osc_counter u_ring_osc_counter (
+        .count_out     (ring_osc_cnt_w),
+        .osc_pulse_out (ring_osc_pulse_w),
+        .ring_osc_en   (config_bits[RING_OSC][0]),
+        .clear_pulse   (diag_clear_pulse),
+        .clk           (clk),
+        .reset_n       (reset_n)
+    );
+
+    // Dual-Channel Digital Test Crossbar + /1,/4,/16,/64 Dividers
+    dmon_mux_div #(
+        .NUM_CHANNELS (NUM_CHANNELS),
+        .NUM_STAGES   (NUM_STAGES)
+    ) u_dmon_mux_div (
+        .dmon_out0       (dmon_out0),
+        .dmon_out1       (dmon_out1),
+        .dmon0_sel       (tb_cfg_bits[DMON_0_CFG - 56][4:0]),
+        .dmon0_div       (tb_cfg_bits[DMON_0_CFG - 56][6:5]),
+        .dmon1_sel       (tb_cfg_bits[DMON_1_CFG - 56][4:0]),
+        .dmon1_div       (tb_cfg_bits[DMON_1_CFG - 56][6:5]),
+        .dmon_ch_sel     (diag_ch_sel),
+        .dmon_stg_sel    (tb_cfg_bits[DMON_STG_CFG - 56][4:0]),
+        .dmon_en         (dmon_en_out),
+        .clk1            (clk1),
+        .clk2            (clk2),
+        .busy            (busy),
+        .core_we         (core_we),
+        .core_overflow   (core_overflow),
+        .adc_force_refp  (adc_force_refp),
+        .adc_force_refn  (adc_force_refn),
+        .adc_force_cm    (adc_force_cm),
+        .adc_force_msb   (adc_force_msb),
+        .adc_force_lsb   (adc_force_lsb),
+        .adc_caldac_ctrl (adc_caldac_ctrl),
+        .synced_msb      (synced_msb),
+        .synced_lsb      (synced_lsb),
+        .cal_step_paused (step_status_byte[7]),
+        .ring_osc_pulse  (ring_osc_pulse_w),
+        .sclk            (sclk),
+        .clk             (clk),
+        .reset_n         (reset_n)
+    );
 
     // Top-level output select mux (calibrated/LMS diag vs raw stage decisions)
     always_comb begin : output_mux

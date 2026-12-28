@@ -21,8 +21,10 @@ module regfile #(
     parameter int DATA_WIDTH     = gigasphere_pkg::WEIGHT_WIDTH,
     parameter int NUM_CAL_STAGES = gigasphere_pkg::NUM_CAL_STAGES,
     parameter int  STAGE_W        = 3,
-    parameter int  EXT_ADDR_W     = gigasphere_pkg::EXT_ADDR_W,
-    parameter real NOMINAL_RADIX  = gigasphere_pkg::NOMINAL_STAGE_GAIN
+    parameter int  EXT_ADDR_W           = gigasphere_pkg::EXT_ADDR_W,
+    parameter real NOMINAL_RADIX        = gigasphere_pkg::NOMINAL_STAGE_GAIN,
+    parameter bit  HYBRID_180NM_WEIGHTS = 1'b0,
+    parameter real BACKEND_RADIX        = 2.0
 ) (
     output logic [7:0]                config_bits [0:55],
     output logic [7:0]                host_rdata,
@@ -52,7 +54,36 @@ module regfile #(
     input  logic                      host_re,
     // System clock & reset
     input  logic                      clk,
-    input  logic                      reset_n
+    input  logic                      reset_n,
+    // Optional 180 nm audit outputs (adc_offset & NL PWL LUT / coeffs)
+    output logic [DATA_WIDTH-1:0]     adc_offset_out [0:NUM_CHANNELS-1],
+    output logic [47:0]               nl_c3_pk_out   [0:NUM_CHANNELS-1],
+    output logic [47:0]               nl_c5_pk_out   [0:NUM_CHANNELS-1],
+    output logic [47:0]               nl_c7_pk_out   [0:NUM_CHANNELS-1],
+    output logic [11:0]               lut_rho_out    [0:15],
+    output logic [11:0]               lut_c3_out     [0:15],
+    output logic [11:0]               lut_c5_out     [0:15],
+    output logic [11:0]               lut_c7_out     [0:15],
+    // Test-bus & diagnostic register outputs / live RO inputs
+    output logic [7:0]                tb_cfg_bits    [0:7],
+    output logic                      snap_trig_pulse,
+    output logic                      snap_fifo_pop,
+    output logic                      diag_clear_pulse,
+    output logic                      cal_step_go_pulse,
+    input  logic [DATA_WIDTH-1:0]     snap_adc_in,
+    input  logic [NUM_STAGES-1:0]     snap_msb_in,
+    input  logic [NUM_STAGES-1:0]     snap_lsb_in,
+    input  logic [DATA_WIDTH-1:0]     diag_min_in,
+    input  logic [DATA_WIDTH-1:0]     diag_max_in,
+    input  logic [NUM_STAGES-1:0]     stage_d00_in,
+    input  logic [NUM_STAGES-1:0]     stage_d01_in,
+    input  logic [NUM_STAGES-1:0]     stage_d10_in,
+    input  logic [NUM_STAGES-1:0]     stage_b11_in,
+    input  logic [7:0]                fifo_status_in,
+    input  logic [7:0]                step_status_in,
+    input  logic [7:0]                step_meta_in,
+    input  logic [DATA_WIDTH-1:0]     step_meas_in,
+    input  logic [15:0]               ring_osc_cnt_in
 );
 
     `include "config_word_defs.sv"
@@ -63,19 +94,69 @@ module regfile #(
                                     : (NUM_STAGES - 1);
     localparam logic [4:0] GAIN_OFF_SLOT = 5'h1F;
 
-    // Radix-adjusted default stage weights (ideal radix = NOMINAL_RADIX)
-    logic [DATA_WIDTH-1:0] def_w2 [0:NUM_STAGES-1];
+    // Radix-adjusted default stage weights (uniform NOMINAL_RADIX and hybrid 180 nm)
+    logic [DATA_WIDTH-1:0] def_w2     [0:NUM_STAGES-1];
+    logic [DATA_WIDTH-1:0] def_w2_hyb [0:NUM_STAGES-1];
     genvar gs;
     generate
         for (gs = 0; gs < NUM_STAGES; gs++) begin : gen_def_w
             localparam int unsigned W2_VAL = int'(real'(1 << WEIGHT_SHIFT_MSB) / (NOMINAL_RADIX ** gs));
-            assign def_w2[gs] = DATA_WIDTH'(W2_VAL);
+            // Hybrid 180 nm ruler: Stages 0..7 use NOMINAL_RADIX (1.9), Stages 8..17 use BACKEND_RADIX (2.0)
+            localparam real HYB_SCALE = (gs < 8)
+                ? (NOMINAL_RADIX ** gs)
+                : ((NOMINAL_RADIX ** 8) * (BACKEND_RADIX ** (gs - 8)));
+            localparam int unsigned W2_HYB_VAL = int'(real'(1 << WEIGHT_SHIFT_MSB) / HYB_SCALE);
+            assign def_w2[gs]     = DATA_WIDTH'(W2_VAL);
+            assign def_w2_hyb[gs] = DATA_WIDTH'(W2_HYB_VAL);
         end
     endgenerate
 
-    // Per-channel diagnostic & sticky status registers
+    // Per-channel diagnostic, NL coeff, and shared 16-knot PWL ML LUT registers
     logic [DATA_WIDTH-1:0]   adc_gain   [0:NUM_CHANNELS-1];
     logic [DATA_WIDTH-1:0]   adc_offset [0:NUM_CHANNELS-1];
+    logic [11:0]             nl_c3      [0:NUM_CHANNELS-1][0:3];
+    logic [11:0]             nl_c5      [0:NUM_CHANNELS-1][0:3];
+    logic [11:0]             nl_c7      [0:NUM_CHANNELS-1][0:3];
+    logic [11:0]             nl_rho     [0:NUM_CHANNELS-1][0:3];
+    logic [11:0]             lut_rho    [0:15];
+    logic [11:0]             lut_c3     [0:15];
+    logic [11:0]             lut_c5     [0:15];
+    logic [11:0]             lut_c7     [0:15];
+
+    // SPICE-seeded 16-knot PWL ML LUT defaults (from gain_vs_vod_polyfit.csv + manifold)
+    localparam logic [11:0] DEF_LUT_RHO [0:15] = '{
+        12'd0,   12'd21,  12'd54,  12'd96,  12'd144, 12'd197, 12'd254, 12'd315,
+        12'd379, 12'd447, 12'd519, 12'd593, 12'd669, 12'd749, 12'd831, 12'd915
+    };
+    localparam logic [11:0] DEF_LUT_C3 [0:15] = '{
+        12'd0,   12'd9,   12'd10,  12'd12,  12'd14,  12'd16,  12'd18,  12'd19,
+        12'd20,  12'd21,  12'd22,  12'd23,  12'd24,  12'd25,  12'd26,  12'd25
+    };
+    localparam logic [11:0] DEF_LUT_C5 [0:15] = '{
+        12'd0,   12'd3,   12'd4,   12'd4,   12'd5,   12'd5,   12'd5,   12'd5,
+        12'd5,   12'd4,   12'd3,   12'd2,   12'd1,   12'd1,   12'd0,   12'd0
+    };
+    localparam logic [11:0] DEF_LUT_C7 [0:15] = '{
+        12'd0,   12'd10,  12'd13,  12'd18,  12'd25,  12'd37,  12'd53,  12'd72,
+        12'd94,  12'd117, 12'd141, 12'd166, 12'd194, 12'd224, 12'd255, 12'd280
+    };
+
+    always_comb begin : nl_out_pack
+        for (int c = 0; c < NUM_CHANNELS; c++) begin
+            adc_offset_out[c] = adc_offset[c];
+            for (int k = 0; k < 4; k++) begin
+                nl_c3_pk_out[c][k*12 +: 12] = nl_c3[c][k];
+                nl_c5_pk_out[c][k*12 +: 12] = nl_c5[c][k];
+                nl_c7_pk_out[c][k*12 +: 12] = nl_c7[c][k];
+            end
+        end
+        for (int k = 0; k < 16; k++) begin
+            lut_rho_out[k] = lut_rho[k];
+            lut_c3_out[k]  = lut_c3[k];
+            lut_c5_out[k]  = lut_c5[k];
+            lut_c7_out[k]  = lut_c7[k];
+        end
+    end : nl_out_pack
     logic [NUM_CHANNELS-1:0] core_busy_d;
     logic [NUM_CHANNELS-1:0] cal_done;
     logic [NUM_CHANNELS-1:0] overflow_sticky;
@@ -130,6 +211,10 @@ module regfile #(
         cfg_defaults[CAL_0]      = 8'h00;
         cfg_defaults[CAL_1]      = 8'h7F;
         cfg_defaults[CAL_2]      = 8'h00;
+        cfg_defaults[CAL_6]      = 8'h57;
+        cfg_defaults[CAL_7]      = 8'h20;
+        cfg_defaults[CAL_8]      = HYBRID_180NM_WEIGHTS ? 8'hFF : 8'h1F;
+        cfg_defaults[CAL_9]      = 8'h08;
         cfg_defaults[CAL_CH_EN_LO] = 8'hFF;
         cfg_defaults[CAL_CH_EN_HI] = 8'hFF;
         cfg_defaults[OVERFLOW]   = 8'h01;
@@ -180,28 +265,56 @@ module regfile #(
 
             for (int c = 0; c < NUM_CHANNELS; c++) begin
                 for (int s = 0; s < NUM_STAGES; s++) begin
-                    w2[c][s] <=  def_w2[s];
-                    w0[c][s] <= -def_w2[s];
+                    w2[c][s] <=  HYBRID_180NM_WEIGHTS ? def_w2_hyb[s] : def_w2[s];
+                    w0[c][s] <= -(HYBRID_180NM_WEIGHTS ? def_w2_hyb[s] : def_w2[s]);
                 end
                 adc_gain[c]   <= '0;
                 adc_offset[c] <= '0;
+                for (int k = 0; k < 4; k++) begin
+                    nl_c3[c][k]  <= 12'd0;
+                    nl_c5[c][k]  <= 12'd0;
+                    nl_c7[c][k]  <= 12'd0;
+                    nl_rho[c][k] <= 12'd0;
+                end
+            end
+            for (int k = 0; k < 16; k++) begin
+                lut_rho[k] <= DEF_LUT_RHO[k];
+                lut_c3[k]  <= DEF_LUT_C3[k];
+                lut_c5[k]  <= DEF_LUT_C5[k];
+                lut_c7[k]  <= DEF_LUT_C7[k];
             end
 
             for (int idx = 0; idx < 56; idx++) begin
                 config_bits[idx] <= cfg_defaults[idx];
             end
+            for (int idx = 0; idx < 8; idx++) begin
+                tb_cfg_bits[idx] <= 8'h00;
+            end
+            snap_trig_pulse   <= 1'b0;
+            snap_fifo_pop     <= 1'b0;
+            diag_clear_pulse  <= 1'b0;
+            cal_step_go_pulse <= 1'b0;
             for (int d = 0; d < 16; d++) begin
                 diag_regs[d] <= 8'h00;
             end
         end else begin
-            core_busy_d <= core_busy;
+            core_busy_d       <= core_busy;
+            snap_trig_pulse   <= 1'b0;
+            snap_fifo_pop     <= 1'b0;
+            diag_clear_pulse  <= 1'b0;
+            cal_step_go_pulse <= 1'b0;
 
             // 1. Calibration weight & gain/offset updates (host write first, core has priority)
             if (load_calib_defaults) begin
                 for (int c = 0; c < NUM_CHANNELS; c++) begin
                     for (int s = 0; s < NUM_STAGES; s++) begin
-                        w2[c][s] <=  def_w2[s];
-                        w0[c][s] <= -def_w2[s];
+                        if (config_bits[CAL_8][6]) begin
+                            w2[c][s] <=  def_w2_hyb[s];
+                            w0[c][s] <= -def_w2_hyb[s];
+                        end else begin
+                            w2[c][s] <=  def_w2[s];
+                            w0[c][s] <= -def_w2[s];
+                        end
                     end
                     adc_gain[c]   <= '0;
                     adc_offset[c] <= '0;
@@ -215,6 +328,29 @@ module regfile #(
                             adc_offset[int'(w_ch)][int'(w_bsel) * 8 +: 8] <= host_wdata;
                         end else begin
                             adc_gain[int'(w_ch)][int'(w_bsel) * 8 +: 8]   <= host_wdata;
+                        end
+                    end else if ((w_slot >= NL_COEFF_SLOT_BASE) && (w_slot < (NL_COEFF_SLOT_BASE + 5'd4))) begin
+                        automatic int ns = int'(w_slot - NL_COEFF_SLOT_BASE);
+                        if (!w_wsel) begin
+                            unique case (w_bsel)
+                                2'd0: nl_c3[int'(w_ch)][ns][7:0]  <= host_wdata;
+                                2'd1: begin
+                                    nl_c3[int'(w_ch)][ns][11:8] <= host_wdata[3:0];
+                                    nl_c5[int'(w_ch)][ns][3:0]  <= host_wdata[7:4];
+                                end
+                                2'd2: nl_c5[int'(w_ch)][ns][11:4] <= host_wdata;
+                                default: ;
+                            endcase
+                        end else begin
+                            unique case (w_bsel)
+                                2'd0: nl_c7[int'(w_ch)][ns][7:0]   <= host_wdata;
+                                2'd1: begin
+                                    nl_c7[int'(w_ch)][ns][11:8]  <= host_wdata[3:0];
+                                    nl_rho[int'(w_ch)][ns][3:0]  <= host_wdata[7:4];
+                                end
+                                2'd2: nl_rho[int'(w_ch)][ns][11:4] <= host_wdata;
+                                default: ;
+                            endcase
                         end
                     end else if (int'(w_slot) < NUM_STAGES) begin
                         if (w_wsel) begin
@@ -250,13 +386,49 @@ module regfile #(
                 end
             end
 
-            // 2. Global configuration register updates
+            // 2. Global configuration & PWL ML LUT register updates
             if (load_config_defaults) begin
                 for (int idx = 0; idx < 56; idx++) begin
                     config_bits[idx] <= cfg_defaults[idx];
                 end
+                for (int idx = 0; idx < 8; idx++) begin
+                    tb_cfg_bits[idx] <= 8'h00;
+                end
             end else if (host_we && w_is_cfg && (int'(w_loc) < 56)) begin
                 config_bits[int'(w_loc)] <= host_wdata;
+                if ((int'(w_loc) == CAL_5) && host_wdata[7]) begin
+                    for (int k = 0; k < 16; k++) begin
+                        lut_rho[k] <= DEF_LUT_RHO[k];
+                        lut_c3[k]  <= DEF_LUT_C3[k];
+                        lut_c5[k]  <= DEF_LUT_C5[k];
+                        lut_c7[k]  <= DEF_LUT_C7[k];
+                    end
+                end
+            end else if (host_we && w_is_cfg && (int'(w_loc) >= 56) && (int'(w_loc) < 64)) begin
+                tb_cfg_bits[int'(w_loc) - 56] <= host_wdata;
+                if (int'(w_loc) == STEP_CTRL) begin
+                    if (host_wdata[1]) cal_step_go_pulse <= 1'b1;
+                    if (host_wdata[5]) snap_trig_pulse   <= 1'b1;
+                    if (host_wdata[7]) diag_clear_pulse  <= 1'b1;
+                    // Auto-clear W1P bits [7],[5],[1] in stored register
+                    tb_cfg_bits[STEP_CTRL - 56] <= host_wdata & 8'h5D;
+                end
+            end else if (host_we && w_is_cfg && (int'(w_loc) >= NL_LUT_BASE)) begin
+                automatic int lk = (int'(w_loc) - NL_LUT_BASE) >> 3;
+                automatic int lb = (int'(w_loc) - NL_LUT_BASE) & 7;
+                if (lk < 16) begin
+                    unique case (lb)
+                        0: lut_rho[lk][7:0]  <= host_wdata;
+                        1: lut_rho[lk][11:8] <= host_wdata[3:0];
+                        2: lut_c3[lk][7:0]   <= host_wdata;
+                        3: lut_c3[lk][11:8]  <= host_wdata[3:0];
+                        4: lut_c5[lk][7:0]   <= host_wdata;
+                        5: lut_c5[lk][11:8]  <= host_wdata[3:0];
+                        6: lut_c7[lk][7:0]   <= host_wdata;
+                        7: lut_c7[lk][11:8]  <= host_wdata[3:0];
+                        default: ;
+                    endcase
+                end
             end
 
             // 3. Core-writeable sticky status (cal_done & overflow_sticky) with host W1C
@@ -308,6 +480,8 @@ module regfile #(
                 end else begin
                     if (int'(r_loc) < 56) begin
                         host_rdata <= config_bits[int'(r_loc)];
+                    end else if ((int'(r_loc) >= 56) && (int'(r_loc) < 64)) begin
+                        host_rdata <= tb_cfg_bits[int'(r_loc) - 56];
                     end else if (int'(r_loc) == STATUS_BUSY_LO) begin
                         host_rdata <= busy_padded[7:0];
                     end else if (int'(r_loc) == STATUS_BUSY_HI) begin
@@ -320,10 +494,92 @@ module regfile #(
                         host_rdata <= ovf_padded[7:0];
                     end else if (int'(r_loc) == STATUS_OVF_HI) begin
                         host_rdata <= ovf_padded[15:8];
+                    end else if (int'(r_loc) == CHIP_ID_REV) begin
+                        host_rdata <= 8'h12;
+                    end else if (int'(r_loc) == STEP_STATUS) begin
+                        host_rdata <= step_status_in;
+                    end else if (int'(r_loc) == STEP_META) begin
+                        host_rdata <= step_meta_in;
+                    end else if (int'(r_loc) == RING_OSC_CNT_LO) begin
+                        host_rdata <= ring_osc_cnt_in[7:0];
+                    end else if (int'(r_loc) == RING_OSC_CNT_HI) begin
+                        host_rdata <= ring_osc_cnt_in[15:8];
+                    end else if (int'(r_loc) == FIFO_STATUS) begin
+                        host_rdata <= fifo_status_in;
+                    end else if (int'(r_loc) == STEP_MEAS_B0) begin
+                        host_rdata <= step_meas_in[7:0];
+                    end else if (int'(r_loc) == STEP_MEAS_B1) begin
+                        host_rdata <= step_meas_in[15:8];
+                    end else if (int'(r_loc) == STEP_MEAS_B2) begin
+                        host_rdata <= step_meas_in[23:16];
                     end else if ((int'(r_loc) >= DIAG_BASE) && (int'(r_loc) < (DIAG_BASE + 16))) begin
                         host_rdata <= diag_regs[int'(r_loc) - DIAG_BASE];
                     end else if ((int'(r_loc) >= CH_STATUS_BASE) && (int'(r_loc) < (CH_STATUS_BASE + 16))) begin
                         host_rdata <= ch_status_padded[int'(r_loc) - CH_STATUS_BASE];
+                    end else if (int'(r_loc) == SNAP_ADC_B0) begin
+                        host_rdata <= snap_adc_in[7:0];
+                    end else if (int'(r_loc) == SNAP_ADC_B1) begin
+                        host_rdata <= snap_adc_in[15:8];
+                    end else if (int'(r_loc) == SNAP_ADC_B2) begin
+                        host_rdata    <= snap_adc_in[23:16];
+                        snap_fifo_pop <= 1'b1;
+                    end else if (int'(r_loc) == SNAP_MSB_B0) begin
+                        host_rdata <= snap_msb_in[7:0];
+                    end else if (int'(r_loc) == SNAP_MSB_B1) begin
+                        host_rdata <= snap_msb_in[15:8];
+                    end else if (int'(r_loc) == SNAP_MSB_B2) begin
+                        automatic logic [23:0] msb24 = 24'(snap_msb_in);
+                        host_rdata <= msb24[23:16];
+                    end else if (int'(r_loc) == SNAP_LSB_B0) begin
+                        host_rdata <= snap_lsb_in[7:0];
+                    end else if (int'(r_loc) == SNAP_LSB_B1) begin
+                        host_rdata <= snap_lsb_in[15:8];
+                    end else if (int'(r_loc) == SNAP_LSB_B2) begin
+                        automatic logic [23:0] lsb24 = 24'(snap_lsb_in);
+                        host_rdata <= lsb24[23:16];
+                    end else if (int'(r_loc) == DIAG_MIN_B0) begin
+                        host_rdata <= diag_min_in[7:0];
+                    end else if (int'(r_loc) == DIAG_MIN_B1) begin
+                        host_rdata <= diag_min_in[15:8];
+                    end else if (int'(r_loc) == DIAG_MIN_B2) begin
+                        host_rdata <= diag_min_in[23:16];
+                    end else if (int'(r_loc) == DIAG_MAX_B0) begin
+                        host_rdata <= diag_max_in[7:0];
+                    end else if (int'(r_loc) == DIAG_MAX_B1) begin
+                        host_rdata <= diag_max_in[15:8];
+                    end else if (int'(r_loc) == DIAG_MAX_B2) begin
+                        host_rdata <= diag_max_in[23:16];
+                    end else if (int'(r_loc) == STAGE_COV_DATA) begin
+                        automatic logic [23:0] cov_word;
+                        unique case (tb_cfg_bits[DIAG_SEL - 56][7:6])
+                            2'b00: cov_word = 24'(stage_d00_in);
+                            2'b01: cov_word = 24'(stage_d01_in);
+                            2'b10: cov_word = 24'(stage_d10_in);
+                            2'b11: cov_word = 24'(stage_b11_in);
+                        endcase
+                        unique case (tb_cfg_bits[DIAG_SEL - 56][5:4])
+                            2'b00:   host_rdata <= cov_word[7:0];
+                            2'b01:   host_rdata <= cov_word[15:8];
+                            default: host_rdata <= cov_word[23:16];
+                        endcase
+                    end else if (int'(r_loc) >= NL_LUT_BASE) begin
+                        automatic int rlk = (int'(r_loc) - NL_LUT_BASE) >> 3;
+                        automatic int rlb = (int'(r_loc) - NL_LUT_BASE) & 7;
+                        if (rlk < 16) begin
+                            unique case (rlb)
+                                0: host_rdata <= lut_rho[rlk][7:0];
+                                1: host_rdata <= {4'd0, lut_rho[rlk][11:8]};
+                                2: host_rdata <= lut_c3[rlk][7:0];
+                                3: host_rdata <= {4'd0, lut_c3[rlk][11:8]};
+                                4: host_rdata <= lut_c5[rlk][7:0];
+                                5: host_rdata <= {4'd0, lut_c5[rlk][11:8]};
+                                6: host_rdata <= lut_c7[rlk][7:0];
+                                7: host_rdata <= {4'd0, lut_c7[rlk][11:8]};
+                                default: host_rdata <= 8'h00;
+                            endcase
+                        end else begin
+                            host_rdata <= 8'h00;
+                        end
                     end else begin
                         host_rdata <= 8'h00;
                     end
