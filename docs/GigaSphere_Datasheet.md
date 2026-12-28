@@ -463,6 +463,7 @@ GigaSphere provides two cryo-verified LVDS transceiver families biased from a si
 | Isolated Test OTA Open-Loop Gain (`TT 77 K`) | `55.2 → 41.3` | dB | Over `±1.67 V` swing; converged at `-200 °C` w/ on-chip CMFB |
 | `VMON` Buffer (`testbuf_rr_ab_3p3`, `150 pF`) | `2.52` MHz, `0.000` dB peak | BW / Peaking | `< ±1.5 mV` error over `[0.775, 2.575] V`; `DC gain = -0.0029 dB` |
 | Temp Sensor PTAT Slope (`113–358 K`) | `0.259` (MOS) / `0.176` (BJT) | mV/K | Dual `1:8 nmos3v_mis` (`250 nA`) + `1:8 vpnp3` (`5 µA`) |
+| Process Monitor Ring Osc (`ring_osc_3p3_procmon`) | `5.81` (`TT 27°C`), `8.33` (`77 K`) | MHz (`÷64`) | `31`-stage `3.3 V` ring (`372 MHz` raw TT) + `6`-stage `÷64` static CMOS divider; `3.75–7.96 MHz` SS–FF, `0.3 nA` standby |
 | Operating Temperature Range | `77 – 358` (`-196` to `+85`) | K (°C) | Cryo mode uses CMOS reference (`ctrim = 2'b10`) & MOS temp sensor |
 
 ### 7.3 Digital & Calibration Specifications
@@ -555,7 +556,7 @@ The analog voltage monitor observes **strictly DC / quasi-static references, bia
 ### 8.10 On-Chip `77 K – 360 K` Die Temperature Sensor & Process Ring Oscillator
 
 - **Temperature Sensor (`temp_sensor_77k_360k`):** Routed to `PAD_VMON_P/N`. Combines a `1:8` `vpnp3` BJT PTAT core (`5 µA` bias, `0.176 mV/K` over `130–360 K`) and a `1:8` weak-inversion `nmos3v_mis` core (`250 nA` bias, `0.259 mV/K`, functional down to `77 K`).
-- **Process / Cryo Ring-Oscillator Counter (`RING_OSC`, `13'h102A`):** Setting `RING_OSC[0] = 1` enables the 16-bit counter readable at `RING_OSC_CNT_LO/HI` (`13'h1049–104A`, cleared via `STEP_CTRL[7] = 1`).
+- **Process / Cryo Ring Oscillator (`ring_osc_3p3_procmon` & `RING_OSC`, `13'h102A`):** Setting `RING_OSC[0] = 1` enables the physical 31-stage `3.3 V` gated ring oscillator (`1× logic3p3_NAND2X1` + `30× logic3p3_INVX1`, `0.3 nA` standby when `en = 0`) followed by a 6-stage static CMOS `÷64` ripple divider (`dff_div2_3p3`). The divided monitor output `ro_clk_div64` (`5.81 MHz` at `TT 27 °C`, `8.33 MHz` at `TT 77 K`, `3.75 MHz` at `SS 85 °C`, `7.96 MHz` at `FF -40 °C`) routes directly through `PAD_DMON_0/1` (`sel = 16`, optionally further divided by `/4, /16, /64` inside `dmon_mux_div` for low-BW cryostat coax) and clocks the 16-bit SPI-readable `RING_OSC_CNT` (`13'h1049–104A`, cleared via `STEP_CTRL[7] = 1`).
 
 ### 8.11 Isolated Tier-A Test OTA (`test_ota_tierA_macro`) Measurement Protocol
 
