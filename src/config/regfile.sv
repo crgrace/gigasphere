@@ -83,7 +83,15 @@ module regfile #(
     input  logic [7:0]                step_status_in,
     input  logic [7:0]                step_meta_in,
     input  logic [DATA_WIDTH-1:0]     step_meas_in,
-    input  logic [15:0]               ring_osc_cnt_in
+    input  logic [15:0]               ring_osc_cnt_in,
+    // Core write port for autonomous bootstrap NL coefficient updates
+    input  logic                      core_nl_we,
+    input  logic [3:0]                core_nl_ch,
+    input  logic [1:0]                core_nl_stg,
+    input  logic [11:0]               core_nl_c3,
+    input  logic [11:0]               core_nl_c5,
+    input  logic [11:0]               core_nl_c7,
+    input  logic [11:0]               core_nl_rho
 );
 
     `include "config_word_defs.sv"
@@ -386,6 +394,14 @@ module regfile #(
                 end
             end
 
+            // 1b. Core NL coefficient write port (autonomous Mode-0 bootstrap controller)
+            if (core_nl_we && (int'(core_nl_ch) < NUM_CHANNELS)) begin
+                nl_c3[int'(core_nl_ch)][int'(core_nl_stg)]  <= core_nl_c3;
+                nl_c5[int'(core_nl_ch)][int'(core_nl_stg)]  <= core_nl_c5;
+                nl_c7[int'(core_nl_ch)][int'(core_nl_stg)]  <= core_nl_c7;
+                nl_rho[int'(core_nl_ch)][int'(core_nl_stg)] <= core_nl_rho;
+            end
+
             // 2. Global configuration & PWL ML LUT register updates
             if (load_config_defaults) begin
                 for (int idx = 0; idx < 56; idx++) begin
@@ -467,6 +483,23 @@ module regfile #(
                             host_rdata <= r_wsel
                                 ? adc_offset[int'(r_ch)][int'(r_bsel) * 8 +: 8]
                                 : adc_gain[int'(r_ch)][int'(r_bsel) * 8 +: 8];
+                        end else if ((r_slot >= NL_COEFF_SLOT_BASE) && (r_slot < (NL_COEFF_SLOT_BASE + 5'd4))) begin
+                            automatic int rns = int'(r_slot - NL_COEFF_SLOT_BASE);
+                            if (!r_wsel) begin
+                                unique case (r_bsel)
+                                    2'd0:    host_rdata <= nl_c3[int'(r_ch)][rns][7:0];
+                                    2'd1:    host_rdata <= {nl_c5[int'(r_ch)][rns][3:0], nl_c3[int'(r_ch)][rns][11:8]};
+                                    2'd2:    host_rdata <= nl_c5[int'(r_ch)][rns][11:4];
+                                    default: host_rdata <= 8'h00;
+                                endcase
+                            end else begin
+                                unique case (r_bsel)
+                                    2'd0:    host_rdata <= nl_c7[int'(r_ch)][rns][7:0];
+                                    2'd1:    host_rdata <= {nl_rho[int'(r_ch)][rns][3:0], nl_c7[int'(r_ch)][rns][11:8]};
+                                    2'd2:    host_rdata <= nl_rho[int'(r_ch)][rns][11:4];
+                                    default: host_rdata <= 8'h00;
+                                endcase
+                            end
                         end else if (int'(r_slot) < NUM_STAGES) begin
                             host_rdata <= r_wsel
                                 ? w2[int'(r_ch)][int'(r_slot)][int'(r_bsel) * 8 +: 8]

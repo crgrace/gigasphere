@@ -25,6 +25,14 @@ fi
     "$SRC_DIR/cal/cal_engine_fsm.sv" \
     "$SRC_DIR/cal/cal_engine.sv" \
     "$SRC_DIR/cal/ml_pwl_lut.sv" \
+    "$SRC_DIR/nl_common/seq_div_64_32.sv" \
+    "$SRC_DIR/nl_mode1_sd/sd_dac_modulator.sv" \
+    "$SRC_DIR/nl_mode1_sd/sd_dac_driver.sv" \
+    "$SRC_DIR/nl_mode1_sd/sd_dac_top.sv" \
+    "$SRC_DIR/nl_mode1_sd/nl_delta_lut.sv" \
+    "$SRC_DIR/nl_mode1_sd/sd_legendre_cal.sv" \
+    "$SRC_DIR/nl_mode1_sd/nl_mode1_top.sv" \
+    "$SRC_DIR/cal/bootstrap_cal_ctrl.sv" \
     "$SRC_DIR/cal/overflow_monitor.sv" \
     "$SRC_DIR/cal/decision_sync.sv" \
     "$SRC_DIR/cal/data_capture.sv" \
@@ -37,6 +45,9 @@ fi
     "$SRC_DIR/diag/snap_capture_fifo.sv" \
     "$SRC_DIR/diag/dmon_mux_div.sv" \
     "$SRC_DIR/diag/ring_osc_counter.sv" \
+    "$SRC_DIR/backend/lvds_ser_clk_div.sv" \
+    "$SRC_DIR/backend/ser16_ddr_sdr.sv" \
+    "$SRC_DIR/backend/lvds_backend_top.sv" \
     "$SRC_DIR/interface/spi_peripheral.sv" \
     "$SRC_DIR/interface/external_interface.sv" \
     "$SRC_DIR/top/gigasphere_dig_top.sv"

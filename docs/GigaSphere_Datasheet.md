@@ -271,6 +271,24 @@ GigaSphere includes an **exact `1×` replica of the Stage-1 Tier-A OTA** (`test_
 #### 3.4.3 Mode 1 (Optional): On-Chip Sigma-Delta Calibration DAC Path
 The repository also contains a separable RTL subsystem (`src/nl_mode1_sd/` — `sd_dac_top`, `sd_legendre_cal`, `nl_delta_lut`) capable of sweeping a 1-bit/2nd-order Sigma-Delta calibration DAC through an external RC filter into the ADC front-end to measure INL and fit Legendre polynomials entirely on-chip without a Test OTA. Refer to `docs/dual_mode_nl_calibration_plan.md` and `docs/SigmaDelta_DAC_Analog_Spec.md` for details on enabling that optional build configuration.
 
+#### 3.4.4 Alternating Linear ↔ Nonlinear ("Bootstrapping") Calibration (`bootstrap_cal_ctrl`)
+Loading nonlinear coefficients (`c3, c5, c7`) after a single `nl_corr_en = 0` Phase-A linear calibration flattens intra-segment curvature, **but leaves a sharp `±2·Δ_0(0.475)` chord discontinuity right at the Stage-0 sub-ADC thresholds (`V_in = ±0.25·V_refd`)**, because Phase-A measured `w2[0] = B_A - B_B` without the nonlinear term active.
+
+GigaSphere's synthesizable bootstrapping controller (`src/cal/bootstrap_cal_ctrl.sv`, enabled via `CAL_5[0] = 1`) solves this automatically by alternating **Phase-A Linear (`w0/w2`)** and **Phase-B Nonlinear** passes until either a fixed iteration count (`CAL_6[7:4]`, `1..15`) or an early-stopping convergence criterion (`CAL_9[4] = 1`, `|d_rho| ≤ CAL_9[3:0]` in `Q0.16` and `|Δw2| ≤ tol × 16`) is met:
+
+1. **Mode 0 Fixed-NL / Test-OTA Re-Linearization (`CAL_5[2]=0, CAL_9[5]=1`):** Keeps SPI-loaded `(c3, c5, c7)` fixed and re-runs Phase-A linear calibration with `nl_corr_en = 1`, eliminating the threshold step jump in `1–2` passes.
+2. **Mode 0 Autonomous 2-Swing PWL ML LUT (`CAL_5[2]=0, CAL_9[5]=0`):** Measures each stage's `V_cm` differential residual drop $d\rho_s = (M_{10,\text{cm}} - M_{00,\text{cm}}) / (w_2[s] - w_0[s])$ via `seq_div_64_32`, updates $\rho_s \leftarrow \text{clamp}(\rho_s + \frac{\mu}{8} d\rho_s)$ (`μ = CAL_6[3:0]`), queries `ml_pwl_lut`, writes `(c3, c5, c7, rho)` into `regfile`, and ends with a final aligned Phase-A pass.
+3. **Mode 1 ΣΔ DAC Legendre Bootstrap (`CAL_5[2]=1`):** Alternates Phase-A linear calibration with `nl_mode1_top` ΣΔ-DAC sweeps and `512×9b` `nl_delta_lut` updates.
+
+| Study Case (18-Stg Hybrid, `4%` cap MM) | Linear-Only (`LSB14`) | 1-Shot NL (`LSB14`) | Bootstrapped (`LSB14`) | Converged Iter (`tol=8..15`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`TT_27C` Spectre OTA (Test-OTA Fixed-NL, Python)** | `4.943` | `1.463` (`5.85 LSB16`) | **`0.809`** (`3.24 LSB16`) | `2` (`dw2 = 0`) |
+| **`TT_77K` Spectre OTA (Test-OTA Fixed-NL, Python)** | `9.051` | `4.196` (`16.79 LSB16`) | **`1.652`** (`6.61 LSB16`) | `2` (`dw2 = 2`) |
+| **`SS_85C` Spectre OTA (Test-OTA Fixed-NL, Python)** | `12.998` | `5.481` (`21.92 LSB16`) | **`2.825`** (`11.30 LSB16`) | `2` (`dw2 = 0`) |
+| **`TT_27C` Fixed-NL (Xcelium `bootstrap_cal_tb`)** | `4.805` | `1.468` (`5.87 LSB16`) | **`1.010`** (`4.04 LSB16`) | `2` (`ST = 0x32`) |
+| **Severe `A0=750, 18 dB` Mode-0 (Xcelium `bootstrap_cal_tb`)** | `5.498` | — | **`1.862`** (`rho=640`) | **`4` of `8`** (`ST = 0x34`) |
+| **Severe `A0=750, 18 dB` + SHA NL (Mode-0+Mode-1 Cascade, Python)** | `11.114` | `4.115` (M0) / `3.022` (M1) | **`0.524`** | `4` (M0) + `1` (M1) |
+
 ### 3.5 Dual-Reference, Biasing, and Cryogenic (`77 K – 358 K`) Operation
 
 Cryogenic (`77 K`) operation in `180 nm` CMOS poses a specific risk to standard BJT bandgap references: substrate PNP current gain $\beta$ collapses and base-emitter junction models lose accuracy below `~110 K`. GigaSphere mitigates this risk with a **redundant dual-reference architecture** (`vref_1p25v_dual_top`):
@@ -388,9 +406,11 @@ The die is organized cleanly by noise domain to isolate sensitive analog charge 
 
 ### 6.1 Clock Definition
 
-GigaSphere receives a differential LVDS master clock on `CLK_P` / `CLK_N` at a nominal sampling frequency of **`60–65 MHz`** (`T_s = 15.38–16.67 ns`). Internally:
-- Each channel's `adcpipe_clkgen` (`3.3 V` domain) generates non-overlapping two-phase sampling clocks `phi1`/`phi2` (plus advanced bottom-plate sampling phases `phi1p`/`phi2p`, nominal non-overlap `~650 ps`) and exports `1.8 V` level-shifted `clk1`/`clk2` to the digital core.
-- The digital core (`gigasphere_dig_top`, `1.8 V` domain) runs synchronously on `clk` (derived from `CLK_P/N`), with `cal_engine` clocked on `clk2` and `correction_logic` alternating across `clk2`/`clk1` to match the physical pipeline stages.
+GigaSphere receives a differential LVDS reference clock on `CLK_P` / `CLK_N` at **`65 MHz`** (`T_s = 15.38 ns`, operating range `60–65 MHz`), paired with an on-chip **`1.04 GHz` PLL** (`16 × 65 MHz`) and synchronous clock divider (`src/backend/lvds_ser_clk_div.sv`):
+- **PLL Mode (`BACKEND_0[1] = 0`, default):** The `1.04 GHz` PLL clock (`pll_clk_1g04`) drives the `16:1` serializer in SDR mode, is divided by **`÷2`** to generate the **`520 MHz` DDR clock** (`clk_520m_ddr`), and is divided by **`÷8`** (`÷16` total) to generate the **`65 MHz` ADC / word clock** (`clk_65m_adc`).
+- **PLL Bypass Mode (`BACKEND_0[1] = 1`):** Bypasses the PLL and routes the external clock directly into the divider (`ext_clk = clk`), supporting lower-rate bench bring-up or direct external fast-clock injection (DDR clock = `ext_clk / 2`, word clock = `ext_clk / 16`).
+- **Per-Channel Sampling Phases:** Each channel's `adcpipe_clkgen` (`3.3 V` domain) generates non-overlapping two-phase sampling clocks `phi1`/`phi2` (plus advanced bottom-plate sampling phases `phi1p`/`phi2p`, nominal non-overlap `~650 ps`) and exports `1.8 V` level-shifted `clk1`/`clk2` to the digital core.
+- **Digital Core:** `gigasphere_dig_top` (`1.8 V` domain) runs synchronously on `clk`, with `cal_engine` clocked on `clk2` and `correction_logic` alternating across `clk2`/`clk1` to match the physical pipeline stages.
 
 ### 6.2 SPI Configuration & Diagnostic Interface
 
@@ -420,7 +440,12 @@ SPI_PISO  ------------------------------------------<  RDATA[7:0] (on RD, MSB->L
   - `CAL_0[2]` (`load_config_defaults`): Asserting `1` resets `config_bits[0:55]` and `tb_cfg_bits[0:7]` to power-on defaults.
   - `CAL_5[7]` (write `1`): Reloads the 16-knot PWL ML LUT (`13'h1080–13'h10FF`) to its factory SPICE-seeded defaults.
 
-### 6.4 High-Speed LVDS Data I/O
+### 6.4 High-Speed LVDS Data I/O & 16:1 DDR/SDR Serializer
+
+Each ADC channel's calibrated 24-bit output is sliced to 16 bits (`BACKEND_0[7:6]`) and serialized by `lvds_backend_top` (`src/backend/ser16_ddr_sdr.sv` + `lvds_ser_clk_div.sv`):
+- **DDR Mode (`BACKEND_0[2] = 1`, default):** Transmits 16 bits per `65 MHz` ADC word on **both edges** of the **`520 MHz` `lvds_dclk`** (`1.04 Gbps/ch`).
+- **SDR Mode (`BACKEND_0[2] = 0`):** Transmits 16 bits per word on rising edges of the **`1.04 GHz` `lvds_dclk`**.
+- **Framing & Link Bring-Up:** Supports MSB-first (`BACKEND_0[3]=0`, default) or LSB-first (`1`), plus programmable 16-bit training pattern injection (`BACKEND_0[4]=1`, pattern `0` = `{BACKEND_4, BACKEND_3}` default `16'hABCD`, pattern `1` = `{BACKEND_6, BACKEND_5}` default `16'h1234`).
 
 GigaSphere provides two cryo-verified LVDS transceiver families biased from a single `50 µA` current sink (`lvds_bias`):
 1. **Standard `3.3 V` LVDS (`lvds_3p3_tx`/`rx`):** Standards-compliant (`±350 mV` across `100 Ω`), programmable output common-mode (`cm_sel[1:0]`, nominal `1.65 V`), verified down to `-200 °C` (`77 K`). Used on `PAD_DMON_0/1` (in LVDS mode) and high-swing long-coax links.
@@ -607,15 +632,19 @@ Enable via `AMON_1[6] = 1` (`tota_en`) and select internal `77 K` CMOS CMFB via 
 | | | `[7:4]` | `4'd0` | `lms_iters`: $\log_2$ LMS iteration count ($2^{\text{lms\_iters}}$). |
 | `34` / `13'h1022` | `CAL_CH_EN_LO` | `[7:0]` | `8'hFF` | Per-channel calibration enable mask for Channels `0–7` (`CAL_3`). |
 | `35` / `13'h1023` | `CAL_CH_EN_HI` | `[7:0]` | `8'hFF` | Per-channel calibration enable mask for Channels `8–15` (`CAL_4`). |
-| `36` / `13'h1024` | `CAL_5` | `[1]` | `1'b0` | `nl_corr_en`: `1` = enable sample-rate `nl_poly_corrector` (`c3/c5/c7`). |
+| `36` / `13'h1024` | `CAL_5` | `[0]` | `1'b0` | `boot_cal_en`: `1` = enable alternating Linear ↔ NL bootstrapping sequencer (`bootstrap_cal_ctrl`). |
+| | | `[1]` | `1'b0` | `nl_corr_en`: `1` = enable sample-rate `nl_poly_corrector` (`c3/c5/c7`) in manual mode. |
+| | | `[2]` | `1'b0` | `boot_nl_mode`: `0` = Mode 0 (2-swing PWL / fixed Test-OTA), `1` = Mode 1 (ΣΔ DAC Legendre). |
+| | | `[3]` | `1'b0` | `m1_corr_en`: `1` = enable `512×9b` Mode-1 `nl_delta_lut` in manual mode. |
 | | | `[5:4]` | `2'b00` | `nl_stage_en` select: `01`=Stg0, `10`=Stg0–1, `11`=Stg0–2, `00`=Stg0–3. |
 | | | `[6]` | `1'b0` | `ph_offset_cal_vcm_en` & `offset_corr_en`: `1` = close `SW_VCM_P/N` in `PH_OFFSET` & subtract `adc_offset`. |
 | | | `[7]` | `1'b0` | Write `1` to reload 16-knot PWL ML LUT to factory SPICE-seeded defaults. |
-| `37–38` / `13'h1025–1026` | `CAL_6..7` | `[7:0]` | `8'h57`, `8'h20` | Extended calibration timing / dwell parameters. |
+| `37` / `13'h1025` | `CAL_6` | `[7:4]` / `[3:0]` | `8'h57` | `[7:4]` `boot_max_iters` (`1..15`, default `5`); `[3:0]` `boot_mu_num` (`μ = num/8`, default `7/8`). |
+| `38` / `13'h1026` | `CAL_7` | `[7:0]` | `8'h20` | Mode-1 ΣΔ-DAC sweep: `[7:6]` settle (`256×val+64`), `[5:4]` `n_steps_log2 = 4+val`, `[3:0]` `avg_log2`. |
 | `39` / `13'h1027` | `CAL_8` | `[5]` | `1'b1`* | `last_stage_2bit_en`: `1` = Stage-17 2-bit flash decoding (`{-1.5,-0.5,+0.5,+1.5}·w2`). |
 | | | `[6]` | `1'b1`* | Hybrid 180 nm default weight mode (`1` = `G=1.9` Stg0–7, `G=2.0` Stg8–17). |
 | | | `[7]` | `1'b1`* | `cal_stages[3]`: MSB of `cal_stages` (enables full 8-stage calibration). *Default `8'hFF` when `HYBRID_180NM_WEIGHTS=1`, else `8'h1F`.* |
-| `40` / `13'h1028` | `CAL_9` | `[7:0]` | `8'h08` | Extended calibration control. |
+| `40` / `13'h1028` | `CAL_9` | `[7:0]` | `8'h08` | `[6]` `boot_shared_s0_en`, `[5]` `boot_fixed_nl_en`, `[4]` `boot_conv_en`, `[3:0]` `boot_conv_tol` (`Q0.16` LSBs). |
 | `41` / `13'h1029` | `OVERFLOW` | `[0]` | `1'b1` | `enable_overflow_mon`: `1` = saturate/clamp out-of-range outputs & set `STATUS_OVF`. |
 | `42` / `13'h102A` | `RING_OSC` | `[0]` | `1'b0` | `ring_osc_en`: `1` = enable 16-bit process/cryo ring-oscillator counter. |
 | `43` / `13'h102B` | `SPARE` | `[2]`, `[6]` | `1'b0` | Tier-4 TPDF rounding dither enable & control (`dnl_dither_gen`). |
@@ -623,7 +652,8 @@ Enable via `AMON_1[6] = 1` (`tota_en`) and select internal `77 K` CMOS CMFB via 
 | `45` / `13'h102D` | `FORCE_1` | `[0]`, `[2]`, `[4]` | `8'h00` | `[0]` `extern_force_refn`, `[2]` `extern_force_cm`, `[4]` `extern_force_msb`. |
 | `46` / `13'h102E` | `FORCE_2` | `[0]`, `[2]`, `[4]` | `8'h00` | `[0]` `extern_force_lsb`, `[2]` `extern_caldac_ctrl`, `[4]` `extern_clear_regs`. |
 | `47` / `13'h102F` | `MONITOR` | `[7:0]` | `8'h00` | `AMON_0`: Analog `VMON` channel/node select, `vmon_en`, and `vmon_chop` (`amon_cfg0_out`). |
-| `48–54` / `13'h1030–1036` | `BACKEND_0..6` | `[7:0]` | *See Note 3* | High-speed LVDS serializer & backend data framing controls. |
+| `48` / `13'h1030` | `BACKEND_0` | `[7:0]` | `8'h04` | `{[7:6] word_slice_sel (00=[22:7],01=[23:8],10=[19:4],11=[15:0]), [5] pat_sel, [4] test_pat_en, [3] lsb_first, [2] ddr_mode (1=DDR), [1] pll_bypass, [0] ser_en}`. |
+| `49–54` / `13'h1031–1036` | `BACKEND_1..6` | `[7:0]` | *See Note 3* | `BACKEND_3/4` = Pattern 0 (`16'hABCD`), `BACKEND_5/6` = Pattern 1 (`16'h1234`), `BACKEND_1..2` = framing/reserved. |
 | `56` / `13'h1038` | `AMON_1` | `[7:0]` | `8'h00` | `{[7] tota_int_cmfb_en, [6] tota_en, [5] imon_rload_en, [4:2] imon_sel, [1] amux_raw_en, [0] amux_riso_en}`. |
 | `57` / `13'h1039` | `STEP_CTRL` | `[7:0]` | `8'h00` | `{[7] diag_clear_w1p, [6] snap_fifo_en, [5] snap_trig_w1p, [4:2] 3'b0, [1] cal_step_go_w1p, [0] cal_step_mode}`. W1P bits auto-clear. |
 | `58` / `13'h103A` | `DIAG_SEL` | `[7:0]` | `8'h00` | `{[7:6] cov_word_sel (00=d00,01=d01,10=d10,11=b11), [5:4] cov_byte_sel (0..2), [3:0] diag_ch_sel}`. |
@@ -646,7 +676,7 @@ Enable via `AMON_1[6] = 1` (`tota_en`) and select internal `77 K` CMOS CMFB via 
 | `66–67` / `13'h1042–1043` | `STATUS_DONE_LO/HI` | W1C | Sticky `cal_done[7:0]` and `cal_done[15:8]` (set on `busy` falling edge). |
 | `68–69` / `13'h1044–1045` | `STATUS_OVF_LO/HI` | W1C | Sticky `overflow_sticky[7:0]` and `overflow_sticky[15:8]`. |
 | `70` / `13'h1046` | `CHIP_ID_REV` | RO | Hardwired silicon/RTL revision ID: **`8'h12`**. |
-| `71` / `13'h1047` | `STEP_STATUS` | RO | `{cal_step_paused, 7'd0}` for `diag_ch_sel`. |
+| `71` / `13'h1047` | `STEP_STATUS` | RO | `{[7] cal_step_paused, [6] boot_busy, [5] boot_converged, [4] boot_done, [3:0] boot_iters_taken}`. |
 | `72` / `13'h1048` | `STEP_META` | RO | `{1'b0, step_phase[1:0], step_sub, core_stage[3:0]}` during `STEP_PAUSE`. |
 | `73–74` / `13'h1049–104A` | `RING_OSC_CNT_LO/HI` | RO | 16-bit `ring_osc_counter` value (`[7:0]`, `[15:8]`). |
 | `75` / `13'h104B` | `FIFO_STATUS` | RO | `{fifo_ovf_sticky, 2'b00, fifo_count[4:0]}` (`0..16`). |
@@ -675,7 +705,7 @@ Address bit encoding: `ADDR[12:0] = {1'b0, ch[3:0], wsel, slot[4:0], bsel[1:0]}`
 | `slot[4:0]` | `wsel = 0` | `wsel = 1` | Format / Description |
 | :---: | :--- | :--- | :--- |
 | `5'h00 – 5'h11` (`0..17`) | `w0[ch][slot]` (3 bytes) | `w2[ch][slot]` (3 bytes) | 24-bit signed stage calibration weights (core writes have priority over host). |
-| `5'h18 – 5'h1B` (`24..27`) | `nl_c3` & `nl_c5` (3 bytes packed) | `nl_c7` & `nl_rho` (3 bytes packed) | Stage `0..3` NL coeffs: `bsel0=c3[7:0]`, `bsel1={c5[3:0],c3[11:8]}`, `bsel2=c5[11:4]` (same packing for `c7`/`rho` at `wsel=1`). |
+| `5'h18 – 5'h1B` (`24..27`) | `nl_c3` & `nl_c5` (3 bytes packed) | `nl_c7` & `nl_rho` (3 bytes packed) | Stage `0..3` NL coeffs (R/W via SPI): `bsel0=c3[7:0]`, `bsel1={c5[3:0],c3[11:8]}`, `bsel2=c5[11:4]` (same packing for `c7`/`rho` at `wsel=1`). |
 | `5'h1F` (`31`) | `adc_gain[ch]` (3 bytes) | `adc_offset[ch]` (3 bytes) | 24-bit signed full-scale gain measurement & `V_cm` offset (`subtracted when CAL_5[6]=1`). |
 
 ---

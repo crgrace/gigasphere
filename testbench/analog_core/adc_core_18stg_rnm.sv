@@ -125,7 +125,7 @@ module adc_core_18stg_rnm #(
 
                     if (cal_en_i) begin
                         // Audit fix: cal_vcm OR force_cm samples 0 V even while calibrate_stage==1
-                        if (cal_vcm || (i == 0 && force_cm)) begin
+                        if (cal_vcm || force_cm) begin
                             vid = (i == 0) ? input_off : 0.0;
                         end else begin
                             vid = caldac_ctrl ? vth2 : vth1;

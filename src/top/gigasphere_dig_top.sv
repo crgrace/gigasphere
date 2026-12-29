@@ -48,7 +48,23 @@ module gigasphere_dig_top #(
     output logic                      dmon_en_out,
     output logic                      dmon_lvds_en_out,
     output logic [7:0]                amon_cfg0_out,
-    output logic [7:0]                amon_cfg1_out
+    output logic [7:0]                amon_cfg1_out,
+    // High-Speed 16:1 DDR/SDR LVDS Serializer Backend & Clock Divider
+    input  wire                       pll_clk_1g04,
+    output logic [NUM_CHANNELS-1:0]   lvds_dout,
+    output logic                      lvds_dclk,
+    output logic                      clk_65m_adc,
+    output logic                      clk_520m_ddr,
+    output logic                      clk_1g04_sdr,
+    // Mode-1 Sigma-Delta Calibration DAC outputs (pure outputs -> backward-compatible)
+    output logic                      sd_dac_bit,
+    output logic                      sd_cal_active,
+    output logic                      sd_sw_refp_p,
+    output logic                      sd_sw_refn_p,
+    output logic                      sd_sw_refp_n,
+    output logic                      sd_sw_refn_n,
+    output logic                      sd_sw_rz_cm,
+    output logic                      sd_sw_mcal_en
 );
 
     `include "config_word_defs.sv"
@@ -94,6 +110,24 @@ module gigasphere_dig_top #(
     logic [7:0]              step_meta_byte;
     logic [15:0]             ring_osc_cnt_w;
     logic                    ring_osc_pulse_w;
+
+    // LVDS serializer backend & clock divider decodes (BACKEND_0..6)
+    logic        ser_en;
+    logic        pll_bypass;
+    logic        ddr_mode;
+    logic        lsb_first;
+    logic        test_pat_en;
+    logic        pat_sel;
+    logic [1:0]  word_slice_sel;
+    logic [15:0] lvds_test_pattern;
+    logic [15:0] lvds_word_in [0:NUM_CHANNELS-1];
+    logic        pll_clk_clean;
+
+`ifdef VERILATOR
+    assign pll_clk_clean = pll_clk_1g04;
+`else
+    assign pll_clk_clean = (pll_clk_1g04 === 1'b1);
+`endif
 
     // Decoded global configuration signals
     logic        calibrate;
@@ -142,6 +176,46 @@ module gigasphere_dig_top #(
     logic [NUM_CHANNELS-1:0] core_overflow;
     logic [NUM_CHANNELS-1:0] calibrate_ch;
 
+    // Bootstrap Linear <-> Nonlinear calibration & Mode-1 SD-DAC signals
+    logic                      boot_cal_en;
+    logic                      boot_nl_mode;
+    logic                      m1_corr_en_cfg;
+    logic [3:0]                boot_max_iters;
+    logic [3:0]                boot_mu_num;
+    logic [3:0]                boot_conv_tol;
+    logic                      boot_conv_en;
+    logic                      boot_fixed_nl_en;
+    logic                      boot_shared_s0_en;
+    logic [3:0]                sd_n_steps_log2;
+    logic [3:0]                sd_avg_log2;
+    logic [15:0]               sd_n_settle;
+
+    logic                      boot_busy;
+    logic                      boot_converged;
+    logic                      boot_done;
+    logic [3:0]                boot_iters_taken;
+    logic [NUM_CHANNELS-1:0]   boot_lin_cal_cmd;
+    logic                      boot_nl_corr_en;
+    logic                      boot_force_cm;
+    logic                      boot_force_msb;
+    logic                      boot_force_lsb;
+    logic [0:NUM_CAL_STAGES-1] boot_cal_stage;
+    logic                      core_nl_we;
+    logic [3:0]                core_nl_ch;
+    logic [1:0]                core_nl_stg;
+    logic [11:0]               core_nl_c3, core_nl_c5, core_nl_c7, core_nl_rho;
+    logic                      m1_cal_start_w;
+    logic                      m1_corr_en_boot;
+    logic                      m1_corr_en_eff;
+    logic                      nl_corr_en_eff;
+    logic                      m1_busy_unused, m1_done_w, m1_sat_unused, sd_ovf_unused;
+    logic signed [31:0]        m1_g0_u, m1_g1_u, m1_g2_u, m1_g3_u, m1_g5_u;
+    logic signed [DATA_WIDTH-1:0] m1_d_in   [0:NUM_CHANNELS-1];
+    logic signed [DATA_WIDTH-1:0] m1_fs_h   [0:NUM_CHANNELS-1];
+    logic signed [DATA_WIDTH-1:0] m1_d_out  [0:NUM_CHANNELS-1];
+    logic                      eff_force_cm, eff_force_msb, eff_force_lsb;
+    logic [0:NUM_CAL_STAGES-1] eff_cal_stage;
+
     always_comb begin
         calibrate             = config_bits[CAL_0][0];
         load_calib_defaults   = config_bits[CAL_0][1];
@@ -161,6 +235,9 @@ module gigasphere_dig_top #(
         lms_diag_mode         = config_bits[CAL_1][7];
 
         nl_corr_en            = config_bits[CAL_5][1];
+        boot_cal_en           = config_bits[CAL_5][0];
+        boot_nl_mode          = config_bits[CAL_5][2];
+        m1_corr_en_cfg        = config_bits[CAL_5][3];
         ph_offset_cal_vcm_en  = config_bits[CAL_5][6];
         offset_corr_en        = config_bits[CAL_5][6];
         last_stage_2bit_en    = config_bits[CAL_8][5];
@@ -170,6 +247,22 @@ module gigasphere_dig_top #(
             2'b11:   nl_stage_en = 4'b0111;
             default: nl_stage_en = 4'b1111;
         endcase
+
+        boot_mu_num           = config_bits[CAL_6][3:0];
+        boot_max_iters        = config_bits[CAL_6][7:4];
+        // CAL_7 compact SD-DAC sweep config: [3:0] -> n_steps_log2 = 4 + val[2:0] (or avg),
+        // default 8'h20 -> 32 steps, 16 avg cycles, 64 settle cycles.
+        sd_n_steps_log2       = 4'd4 + {2'b00, config_bits[CAL_7][5:4]};
+        sd_avg_log2           = config_bits[CAL_7][3:0];
+        sd_n_settle           = {6'd0, config_bits[CAL_7][7:6], 8'd64};
+
+        boot_conv_tol         = config_bits[CAL_9][3:0];
+        boot_conv_en          = config_bits[CAL_9][4];
+        boot_fixed_nl_en      = config_bits[CAL_9][5];
+        boot_shared_s0_en     = config_bits[CAL_9][6];
+
+        nl_corr_en_eff        = boot_cal_en ? boot_nl_corr_en : nl_corr_en;
+        m1_corr_en_eff        = boot_cal_en ? m1_corr_en_boot : m1_corr_en_cfg;
 
         lms_mu_shift          = config_bits[CAL_2][3:0];
         lms_iters             = config_bits[CAL_2][7:4];
@@ -193,9 +286,18 @@ module gigasphere_dig_top #(
             extern_calibrate_stage[int'(extern_stage_select)] = 1'b1;
         end
 
+        eff_force_cm          = extern_force_cm  || boot_force_cm;
+        eff_force_msb         = extern_force_msb || boot_force_msb;
+        eff_force_lsb         = extern_force_lsb || boot_force_lsb;
+        eff_cal_stage         = extern_calibrate_stage | boot_cal_stage;
+
         for (int ch = 0; ch < NUM_CHANNELS; ch++) begin
             core_clear_regs[ch] = clear_regs_internal[ch] || extern_clear_regs;
-            calibrate_ch[ch]    = calibrate && cal_ch_en[ch];
+            calibrate_ch[ch]    = boot_cal_en ? boot_lin_cal_cmd[ch] : (calibrate && cal_ch_en[ch]);
+            m1_d_in[ch]         = signed'(cal_unit_adc_out[ch]);
+            m1_fs_h[ch]         = (signed'(w2[ch][0]) > 0)
+                                ? (signed'(w2[ch][0]) <<< 1)
+                                : DATA_WIDTH'(1 <<< (DATA_WIDTH - 2));
         end
 
         // Test-bus & diagnostic decodes
@@ -208,10 +310,22 @@ module gigasphere_dig_top #(
         dmon_en_out      = tb_cfg_bits[DMON_0_CFG - 56][7];
         dmon_lvds_en_out = tb_cfg_bits[DMON_1_CFG - 56][7];
 
+        // LVDS Serializer Backend configuration (BACKEND_0 reset default = 8'h04 -> ddr_mode=1)
+        ser_en            = config_bits[BACKEND_0][0];
+        pll_bypass        = config_bits[BACKEND_0][1];
+        ddr_mode          = config_bits[BACKEND_0][2];
+        lsb_first         = config_bits[BACKEND_0][3];
+        test_pat_en       = config_bits[BACKEND_0][4];
+        pat_sel           = config_bits[BACKEND_0][5];
+        word_slice_sel    = config_bits[BACKEND_0][7:6];
+        lvds_test_pattern = pat_sel
+                          ? {config_bits[BACKEND_6], config_bits[BACKEND_5]}
+                          : {config_bits[BACKEND_4], config_bits[BACKEND_3]};
+
         begin
             int dc;
             dc = (int'(diag_ch_sel) < NUM_CHANNELS) ? int'(diag_ch_sel) : 0;
-            step_status_byte = {ch_step_paused[dc], 7'd0};
+            step_status_byte = {ch_step_paused[dc], boot_busy, boot_converged, boot_done, boot_iters_taken};
             step_meta_byte   = {1'b0, ch_step_phase[dc], ch_step_sub[dc], 4'(core_stage[dc])};
         end
     end
@@ -288,7 +402,111 @@ module gigasphere_dig_top #(
         .step_status_in       (step_status_byte),
         .step_meta_in         (step_meta_byte),
         .step_meas_in         (step_meas_hold),
-        .ring_osc_cnt_in      (ring_osc_cnt_w)
+        .ring_osc_cnt_in      (ring_osc_cnt_w),
+        .core_nl_we           (core_nl_we),
+        .core_nl_ch           (core_nl_ch),
+        .core_nl_stg          (core_nl_stg),
+        .core_nl_c3           (core_nl_c3),
+        .core_nl_c5           (core_nl_c5),
+        .core_nl_c7           (core_nl_c7),
+        .core_nl_rho          (core_nl_rho)
+    );
+
+    // Alternating Linear <-> Nonlinear Bootstrapping Sequencer
+    bootstrap_cal_ctrl #(
+        .NUM_CHANNELS   (NUM_CHANNELS),
+        .NUM_STAGES     (NUM_STAGES),
+        .NUM_CAL_STAGES (NUM_CAL_STAGES),
+        .DATA_WIDTH     (DATA_WIDTH)
+    ) u_bootstrap_cal_ctrl (
+        .boot_busy         (boot_busy),
+        .boot_converged    (boot_converged),
+        .boot_done         (boot_done),
+        .boot_iters_taken  (boot_iters_taken),
+        .lin_cal_cmd       (boot_lin_cal_cmd),
+        .nl_corr_en_out    (boot_nl_corr_en),
+        .boot_force_cm     (boot_force_cm),
+        .boot_force_msb    (boot_force_msb),
+        .boot_force_lsb    (boot_force_lsb),
+        .boot_cal_stage    (boot_cal_stage),
+        .core_nl_we        (core_nl_we),
+        .core_nl_ch        (core_nl_ch),
+        .core_nl_stg       (core_nl_stg),
+        .core_nl_c3        (core_nl_c3),
+        .core_nl_c5        (core_nl_c5),
+        .core_nl_c7        (core_nl_c7),
+        .core_nl_rho       (core_nl_rho),
+        .m1_cal_start      (m1_cal_start_w),
+        .m1_corr_en_out    (m1_corr_en_boot),
+        .m1_done           (m1_done_w),
+        .boot_en           (boot_cal_en),
+        .boot_nl_mode      (boot_nl_mode),
+        .calibrate_req     (calibrate),
+        .nl_stage_en       (nl_stage_en),
+        .cal_ch_en         (cal_ch_en),
+        .meas_cycles       (meas_cycles),
+        .adc_output_format (adc_output_format),
+        .boot_max_iters    (boot_max_iters),
+        .boot_mu_num       (boot_mu_num),
+        .boot_conv_tol     (boot_conv_tol),
+        .boot_conv_en      (boot_conv_en),
+        .boot_fixed_nl_en  (boot_fixed_nl_en),
+        .boot_shared_s0_en (boot_shared_s0_en),
+        .cal_unit_busy     (busy),
+        .cal_unit_adc_out  (cal_unit_adc_out),
+        .w0                (w0),
+        .w2                (w2),
+        .lut_rho           (lut_rho_bus),
+        .lut_c3            (lut_c3_bus),
+        .lut_c5            (lut_c5_bus),
+        .lut_c7            (lut_c7_bus),
+        .clk               (clk),
+        .reset_n           (reset_n)
+    );
+
+    // Mode-1 Sigma-Delta DAC Legendre + 512x9b Delta LUT Subsystem
+    nl_mode1_top #(
+        .NUM_CHANNELS (NUM_CHANNELS),
+        .DATA_WIDTH   (DATA_WIDTH),
+        .ADDR_BITS    (9),
+        .DELTA_BITS   (9)
+    ) u_nl_mode1 (
+        .d_out           (m1_d_out),
+        .busy            (m1_busy_unused),
+        .done            (m1_done_w),
+        .lut_sat_warn    (m1_sat_unused),
+        .sd_dac_bit      (sd_dac_bit),
+        .sd_cal_active   (sd_cal_active),
+        .sd_dac_ovf_warn (sd_ovf_unused),
+        .sd_sw_refp_p    (sd_sw_refp_p),
+        .sd_sw_refn_p    (sd_sw_refn_p),
+        .sd_sw_refp_n    (sd_sw_refp_n),
+        .sd_sw_refn_n    (sd_sw_refn_n),
+        .sd_sw_rz_cm     (sd_sw_rz_cm),
+        .sd_sw_mcal_en   (sd_sw_mcal_en),
+        .diag_g0_q16     (m1_g0_u),
+        .diag_g1_q16     (m1_g1_u),
+        .diag_g2_q16     (m1_g2_u),
+        .diag_g3_q16     (m1_g3_u),
+        .diag_g5_q16     (m1_g5_u),
+        .corr_en         (m1_corr_en_eff),
+        .cal_start       (m1_cal_start_w),
+        .ch_mask         (cal_ch_en[NUM_CHANNELS-1:0]),
+        .n_steps_log2    (sd_n_steps_log2),
+        .n_settle        (sd_n_settle),
+        .avg_log2        (sd_avg_log2),
+        .sd_order_sel    (1'b0),
+        .sd_dither_en    (1'b1),
+        .sd_dither_bits  (2'd1),
+        .sd_rz_en        (1'b0),
+        .sd_deadtime_en  (1'b0),
+        .sd_ext_code_en  (1'b0),
+        .sd_ext_en       (1'b0),
+        .sd_ext_code_in  (18'sd0),
+        .d_lin           (m1_d_in),
+        .fs_half         (m1_fs_h),
+        .clk             (clk),
+        .reset_n         (reset_n)
     );
 
     genvar ch;
@@ -342,11 +560,11 @@ module gigasphere_dig_top #(
                 .edge_select            (edge_select),
                 .extern_force_refp      (extern_force_refp),
                 .extern_force_refn      (extern_force_refn),
-                .extern_force_cm        (extern_force_cm),
-                .extern_force_msb       (extern_force_msb),
-                .extern_force_lsb       (extern_force_lsb),
+                .extern_force_cm        (eff_force_cm),
+                .extern_force_msb       (eff_force_msb),
+                .extern_force_lsb       (eff_force_lsb),
                 .extern_caldac_ctrl     (extern_caldac_ctrl),
-                .extern_calibrate_stage (extern_calibrate_stage),
+                .extern_calibrate_stage (eff_cal_stage),
                 .clk1                   (clk1[ch]),
                 .clk2                   (clk2[ch]),
                 .clk                    (clk),
@@ -355,7 +573,7 @@ module gigasphere_dig_top #(
                 .adc_offset             (adc_offset_bus[ch]),
                 .offset_corr_en         (offset_corr_en),
                 .last_stage_2bit_en     (last_stage_2bit_en),
-                .nl_corr_en             (nl_corr_en),
+                .nl_corr_en             (nl_corr_en_eff),
                 .nl_stage_en            (nl_stage_en),
                 .nl_c3_pk               (nl_c3_pk_bus[ch]),
                 .nl_c5_pk               (nl_c5_pk_bus[ch]),
@@ -453,11 +671,39 @@ module gigasphere_dig_top #(
                 2'b10:   synced_adc_cal[c][NUM_STAGES-1:0] = synced_lsb[c];
                 2'b11:   synced_adc_cal[c][NUM_STAGES-1:0] = synced_msb[c];
                 default: begin
-                    synced_adc_cal[c] = cal_unit_adc_out[c];
+                    synced_adc_cal[c] = m1_corr_en_eff ? m1_d_out[c] : cal_unit_adc_out[c];
                     lms_diag_valid[c] = cal_unit_diag_valid[c];
                 end
             endcase
+
+            unique case (word_slice_sel)
+                2'b01:   lvds_word_in[c] = synced_adc_cal[c][23:8];
+                2'b10:   lvds_word_in[c] = synced_adc_cal[c][19:4];
+                2'b11:   lvds_word_in[c] = synced_adc_cal[c][15:0];
+                default: lvds_word_in[c] = synced_adc_cal[c][22:7];
+            endcase
         end
     end : output_mux
+
+    // High-speed 16:1 DDR/SDR LVDS Serializer Backend + Clock Divider
+    lvds_backend_top #(
+        .NUM_CHANNELS (NUM_CHANNELS)
+    ) u_lvds_backend (
+        .lvds_dout    (lvds_dout),
+        .lvds_dclk    (lvds_dclk),
+        .clk_65m_adc  (clk_65m_adc),
+        .clk_520m_ddr (clk_520m_ddr),
+        .clk_1g04_sdr (clk_1g04_sdr),
+        .adc_word_in  (lvds_word_in),
+        .test_pattern (lvds_test_pattern),
+        .pll_clk_1g04 (pll_clk_clean),
+        .ext_clk      (clk),
+        .pll_bypass   (pll_bypass),
+        .ddr_mode     (ddr_mode),
+        .lsb_first    (lsb_first),
+        .test_pat_en  (test_pat_en),
+        .ser_en       (ser_en),
+        .reset_n      (reset_n)
+    );
 
 endmodule : gigasphere_dig_top

@@ -69,7 +69,15 @@ module external_interface #(
     input  logic [7:0]                step_status_in,
     input  logic [7:0]                step_meta_in,
     input  logic [DATA_WIDTH-1:0]     step_meas_in,
-    input  logic [15:0]               ring_osc_cnt_in
+    input  logic [15:0]               ring_osc_cnt_in,
+    // Core write port for autonomous bootstrap NL coefficient updates
+    input  logic                      core_nl_we,
+    input  logic [3:0]                core_nl_ch,
+    input  logic [1:0]                core_nl_stg,
+    input  logic [11:0]               core_nl_c3,
+    input  logic [11:0]               core_nl_c5,
+    input  logic [11:0]               core_nl_c7,
+    input  logic [11:0]               core_nl_rho
 );
 
     logic [EXT_ADDR_W-1:0] host_waddr;
@@ -141,7 +149,14 @@ module external_interface #(
         .step_status_in       (step_status_in),
         .step_meta_in         (step_meta_in),
         .step_meas_in         (step_meas_in),
-        .ring_osc_cnt_in      (ring_osc_cnt_in)
+        .ring_osc_cnt_in      (ring_osc_cnt_in),
+        .core_nl_we           (core_nl_we),
+        .core_nl_ch           (core_nl_ch),
+        .core_nl_stg          (core_nl_stg),
+        .core_nl_c3           (core_nl_c3),
+        .core_nl_c5           (core_nl_c5),
+        .core_nl_c7           (core_nl_c7),
+        .core_nl_rho          (core_nl_rho)
     );
 
     spi_peripheral #(

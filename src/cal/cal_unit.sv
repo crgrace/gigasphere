@@ -119,9 +119,15 @@ module cal_unit #(
         end else begin
             msb_internal = synced_msb;
             lsb_internal = synced_lsb;
-            if (busy && (adc_calibrate_stage != '0)) begin
+            if (adc_calibrate_stage != '0) begin
+                automatic int first_active = NUM_STAGES;
+                for (int i = 0; i < NUM_CAL_STAGES; i++) begin
+                    if (adc_calibrate_stage[i] && (i < first_active)) begin
+                        first_active = i;
+                    end
+                end
                 for (int i = 0; i < NUM_STAGES; i++) begin
-                    if (i < int'(current_stage)) begin
+                    if (i < first_active) begin
                         msb_internal[i] = 1'b0;
                         lsb_internal[i] = 1'b1;
                     end
@@ -192,7 +198,7 @@ module cal_unit #(
         .msb                 (msb_internal),
         .lsb                 (lsb_internal),
         .output_format       (adc_output_format),
-        .busy                (busy),
+        .busy                (busy || (adc_calibrate_stage != '0)),
         .enable_overflow_mon (enable_overflow_mon),
         .clk1                (clk1),
         .clk2                (clk2),

@@ -18,3 +18,7 @@ etch*
 
 .DS_Store
 .ds_store
+sim/xcelium_*/
+sim/verilator_*/
+sim/iverilog_*/
+sim/xrun.*

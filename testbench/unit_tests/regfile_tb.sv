@@ -75,7 +75,14 @@ module regfile_tb;
         .host_raddr           (host_raddr),
         .host_re              (host_re),
         .clk                  (clk),
-        .reset_n              (reset_n)
+        .reset_n              (reset_n),
+        .core_nl_we           (1'b0),
+        .core_nl_ch           (4'd0),
+        .core_nl_stg          (2'd0),
+        .core_nl_c3           (12'd0),
+        .core_nl_c5           (12'd0),
+        .core_nl_c7           (12'd0),
+        .core_nl_rho          (12'd0)
     );
 
     task automatic check8(input string label, input logic [7:0] got, input logic [7:0] exp);
