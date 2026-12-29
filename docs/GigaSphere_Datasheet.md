@@ -6,7 +6,7 @@
 | :--- | :--- |
 | **Author:** | Carl Grace (`crgrace@lbl.gov`) |
 | **Date:** | December 28, 2026 |
-| **Revision:** | 1.0 (Preliminary Draft) |
+| **Revision:** | 1.1 (Preliminary Draft) |
 
 </div>
 
@@ -23,6 +23,7 @@ The **GigaSphere** readout ASIC is a 16-channel, high-resolution, digitally cali
 | Revision Number | Key Changes | Date | Engineer |
 | :--- | :--- | :--- | :--- |
 | 1.0 | Initial comprehensive datasheet draft modeled on LArPix-v3 template. Includes tutorial Theory of Operation (hybrid pipeline, Phase-A linear/LMS calibration, Phase-B Legendre nonlinear calibration, dual cryogenic references), draft bare-die pad ring, SPI & LVDS interfaces, all operating/test modes, and full 13-bit configuration register map. | 12/28/2026 | CRG |
+| 1.1 | Added configurable Linear ↔ Nonlinear Bootstrapping Calibration (§3.4.4, §7.3, §8.3, §9.2–9.5, §11), integrated `16:1` DDR/SDR LVDS Serializer and `1.04 GHz → ÷2 (520 MHz) → ÷8 (65 MHz)` Clock Divider (§2, §6.1, §6.4, §7.3, §8.12, §11), and added Chapter 12: Pre-Layout To-Do Checklist (Path to Layout). | 12/28/2026 | CRG |
 
 ---
 
@@ -35,6 +36,7 @@ The **GigaSphere** readout ASIC is a 16-channel, high-resolution, digitally cali
    - [3.2 18-Stage Hybrid Pipelined ADC Architecture](#32-18-stage-hybrid-pipelined-adc-architecture)
    - [3.3 Phase-A Digital Linear Radix, Gain, and Offset Calibration](#33-phase-a-digital-linear-radix-gain-and-offset-calibration)
    - [3.4 Phase-B Nonlinear OTA Gain-Compression Calibration](#34-phase-b-nonlinear-ota-gain-compression-calibration)
+     - [3.4.4 Alternating Linear ↔ Nonlinear Bootstrapping Calibration](#344-alternating-linear--nonlinear-bootstrapping-calibration-bootstrap_cal_ctrl)
    - [3.5 Dual-Reference, Biasing, and Cryogenic (`77 K – 358 K`) Operation](#35-dual-reference-biasing-and-cryogenic-77-k--358-k-operation)
    - [3.6 Tier-4 TPDF Rounding Dither](#36-tier-4-tpdf-rounding-dither)
 4. [GigaSphere Pads (Draft Bare Die Pad Ring)](#4-gigasphere-pads-draft-bare-die-pad-ring)
@@ -45,7 +47,7 @@ The **GigaSphere** readout ASIC is a 16-channel, high-resolution, digitally cali
    - [6.1 Clock Definition](#61-clock-definition)
    - [6.2 SPI Configuration & Diagnostic Interface](#62-spi-configuration--diagnostic-interface)
    - [6.3 Reset & Default-Reload Timing](#63-reset--default-reload-timing)
-   - [6.4 High-Speed LVDS Data I/O](#64-high-speed-lvds-data-io)
+   - [6.4 High-Speed LVDS Data I/O & 16:1 DDR/SDR Serializer](#64-high-speed-lvds-data-io--161-ddrsdr-serializer)
 7. [GigaSphere Specifications](#7-gigasphere-specifications)
    - [7.1 Power Supplies](#71-power-supplies)
    - [7.2 Analog Specifications](#72-analog-specifications)
@@ -70,6 +72,7 @@ The **GigaSphere** readout ASIC is a 16-channel, high-resolution, digitally cali
    - [9.5 Per-Channel Weight, Gain/Offset & NL Coefficient Bank (`addr[12] = 0`)](#95-per-channel-weight-gainoffset--nl-coefficient-bank-addr12--0)
 10. [Reference & Biasing Programming](#10-reference--biasing-programming)
 11. [Bring-Up & Calibration Quick-Start Sequence](#11-bring-up--calibration-quick-start-sequence)
+12. [Pre-Layout To-Do Checklist (Path to Layout)](#12-pre-layout-to-do-checklist-path-to-layout)
 
 ---
 
@@ -101,12 +104,14 @@ flowchart LR
         CSA --> ADC["18-Stage Hybrid\nPipelined ADC\n(3.3 V Analog)"]
         ADC -->|"msb/lsb [0:17]\n(1.8 V)"| CAL["cal_unit\n(Sync + 24b Corr +\nNL Poly + Cal FSM)"]
         CAL -->|"cal/force ctrl\n(ls_1p8_to_3p3)"| ADC
-        CAL -->|"synced_adc_cal[23:0]"| DOUT["LVDS Data TX\n(1.8 V / 3.3 V)"]
+        CAL -->|"synced_adc_cal[23:0]"| SER["16:1 DDR/SDR\nSerializer\n(520 MHz / 1.04 GHz)"]
+        SER --> DOUT["LVDS Data TX\n(1.8 V / 3.3 V)"]
     end
 
     subgraph AUX["Shared Analog Aux"]
         REF["Dual 1.25 V Ref\n(BJT + Cryo CMOS)"] --> VGEN["VREFP/VREFN/VCMO\n& VCMI Buffers"]
         REF --> IBIAS["Prog. Bias Dist.\n(5-75 uA + 50 uA LVDS)"]
+        PLL["1.04 GHz PLL\n(/2 DDR, /8 Word)\n+ Bypass"] --> SER
         VGEN --> ADC
         IBIAS --> ADC
     end
@@ -114,6 +119,8 @@ flowchart LR
     subgraph DIG["Shared Digital Core (1.8 V)"]
         SPI["SPI Mode-0\n(CS_N, SCLK, POSI, PISO)"] <--> REG["Unified 13-bit\nRegfile + 16-Knot LUT"]
         REG <--> CAL
+        BOOT["bootstrap_cal_ctrl\n(Linear <-> NL Loop)"] <--> CAL
+        BOOT <--> REG
         CAL --> DIAG["snap_capture_fifo\n(16x24b) + dmon_mux_div\n+ ring_osc_counter"]
     end
 
@@ -503,6 +510,8 @@ GigaSphere provides two cryo-verified LVDS transceiver families biased from a si
 | Phase-A Averaging Range | `2^0 – 2^15` (`1 – 32,768`) | cycles/sub-step | Programmable via `CAL_1[6:3]` (`meas_cycles`) |
 | Phase-B NL Corrector | `c3·y³ + c5·y⁵ + c7·y⁷` | `Q0.14` (12-bit) | Parallel sample-rate on Stages `0–3`; 16-knot PWL ML LUT |
 | Closed-Loop SPI Legendre Improvement | `18.29 → 6.02` LSB16 INL | `3.0×` | Coherent FFT via SPI `SNAP`: SNDR `+6.02 dB`, SFDR `+5.54 dBc` |
+| Bootstrapping Calibration (`bootstrap_cal_ctrl`) | `1–15` iters or auto-stop | `CAL_5/6/9` | `TT_27C`: `1.468 → 1.010 LSB14`; Severe: `5.498 → 1.862 LSB14` (`4` iters) |
+| High-Speed Serializer (`lvds_backend_top`) | `16:1` DDR / SDR | `1.04 Gbps/ch` | `1.04 GHz` PLL → `÷2` (`520 MHz` DDR) → `÷8` (`65 MHz` word) + bypass |
 | SPI Mode & Max Clock | Mode-0, `f_clk / 8` | — | Flat 13-bit address space; auto-increment burst R/W |
 | On-Chip SPI Capture FIFO (`snap_capture_fifo`) | `16 × 24` | bits | Programmable `16-bit` `SNAP_STRIDE` decimation (`1 – 65,536`) |
 | Silicon / RTL Revision ID (`CHIP_ID_REV`) | `8'h12` | hex | Read-only at `13'h1046` |
@@ -528,15 +537,25 @@ During normal operation (`CAL_0[0] = 0`, `FORCE_0[0] = 0`), each enabled channel
 4. Choose `CAL_0[6] = 0` (Direct Averaging) or `1` (Iterative LMS, setting `CAL_2[3:0] = lms_mu_shift`, `CAL_2[7:4] = lms_iters`, `CAL_0[7] = lms_sign_only`, `CAL_1[7] = lms_diag_mode`).
 5. Write `CAL_0[0] = 1` to start calibration. Poll `STATUS_BUSY_LO/HI` (`13'h1040–1041`) or sticky `STATUS_DONE_LO/HI` (`13'h1042–1043`, W1C). Once `done == 1`, deassert `CAL_0[0] = 0` to return `cal_engine_fsm` to `IDLE`.
 
-### 8.3 Phase-B Nonlinear Correction Mode
+### 8.3 Phase-B Nonlinear Correction & Bootstrapping Calibration Modes
 
+**Manual Nonlinear Correction (`CAL_5[0] = 0`):**
 1. Load the 16-knot PWL ML LUT (`13'h1080 – 13'h10FF`, 8 bytes/knot: `{rho, c3, c5, c7}`) and/or per-channel Stage `0–3` coefficients (`addr[12] = 0`, `slot = 5'h18..5'h1B`) over SPI.
 2. Select which front-end stages are corrected via `CAL_5[5:4]`:
    - `2'b01` → Stage `0` only (`4'b0001`)
    - `2'b10` → Stages `0–1` (`4'b0011`)
    - `2'b11` → Stages `0–2` (`4'b0111`)
    - `2'b00` → Stages `0–3` (`4'b1111`)
-3. Set `CAL_5[1] = 1` (`nl_corr_en`) to activate sample-rate parallel polynomial correction in `nl_poly_corrector`.
+3. Set `CAL_5[1] = 1` (`nl_corr_en`) to activate sample-rate parallel polynomial correction in `nl_poly_corrector` (and/or `CAL_5[3] = 1` to enable the Mode-1 `512×9b` `nl_delta_lut`).
+
+**Autonomous Bootstrapping Calibration (`CAL_5[0] = 1`, `bootstrap_cal_ctrl`):**
+- **Mode 0 Fixed-NL / Test-OTA Re-Linearization (`CAL_5[2]=0, CAL_9[5]=1`):** Preload `(c3, c5, c7)` via SPI, set `CAL_6 = 8'h27` (`2` passes), `CAL_9 = 8'h28`, `CAL_5 = 8'h51`, and pulse `CAL_0 = 8'h01`.
+- **Mode 0 Autonomous 2-Swing PWL ML LUT (`CAL_5[2]=0, CAL_9[5]=0`):** Configure max iterations (`CAL_6[7:4]`, e.g., `4` or `8`), damping (`CAL_6[3:0]`, default `7` = `7/8`), and optional early-stop (`CAL_9[4]=1`, `tol = CAL_9[3:0]` in `Q0.16` LSBs); set `CAL_5 = 8'h41` and pulse `CAL_0 = 8'h01`. Poll `STEP_STATUS` (`13'h1047`: `[6] boot_busy`, `[5] boot_converged`, `[4] boot_done`, `[3:0] boot_iters_taken`). Read back converged `(c3, c5, c7, rho)` from slots `5'h18..5'h1B`.
+- **Mode 1 ΣΔ-DAC Legendre Bootstrap (`CAL_5[2]=1`):** Configure `CAL_7` (`[7:6]` settle, `[5:4]` `n_steps_log2 = 4+val`, `[3:0]` `avg_log2`), set `CAL_5 = 8'h45`, and pulse `CAL_0 = 8'h01`.
+
+**LVDS Serializer & Training Pattern Mode (`BACKEND_0..6`):**
+- Select slice (`BACKEND_0[7:6]`), bit order (`BACKEND_0[3]`), `ddr_mode` (`BACKEND_0[2]=1` for `520 MHz` DDR / `0` for `1.04 GHz` SDR), and `pll_bypass` (`BACKEND_0[1]`).
+- For FPGA word alignment, write `BACKEND_0[4] = 1` (`test_pat_en`) and `BACKEND_0[5] = 0` (`16'hABCD` from `BACKEND_4/3`) or `1` (`16'h1234` from `BACKEND_6/5`), then clear `BACKEND_0[4] = 0` for live ADC data.
 
 ### 8.4 External Manual Stage-Force & Correction-Logic Test Modes
 
@@ -734,6 +753,60 @@ Follow this verified sequence when bringing up a bare GigaSphere die for the fir
 5. **Phase-A Linear & Offset Calibration:**
    - Write `CAL_8 = 8'hFF` (8 cal stages, hybrid `G=2.0` backend, 2b flash), `CAL_5 = 8'h40` (enable `V_cm` offset cal & subtraction), `CAL_1 = 8'h50` (`2^10 = 1024` avg cycles).
    - Write `CAL_0 = 8'h01` (`calibrate = 1`), poll `STATUS_DONE_LO/HI` (`13'h1042–1043`) until `16'hFFFF`, then write `CAL_0 = 8'h00`. *(Optional: set `STEP_CTRL = 8'h01` first to single-step through `STEP_PAUSE` and inspect `STEP_MEAS`.)*
-6. **Phase-B Legendre Nonlinearity Calibration (Test OTA → SPI Load):**
-   - Enable `test_ota_tierA_macro` (`AMON_1[7:6] = 2'b11`), run the 16-point Gauss-Legendre sweep (`V_drive,cm = 1.1875 V`), extract `legendre_lut_16knot.hex` and `legendre_stage0_coeffs.hex` via `fit_legendre_nl_lut.py`, burst-write them to `13'h1080–13'h10FF` and `slot 5'h18`, and set `CAL_5[1] = 1` (`nl_corr_en = 1`, `CAL_5[5:4] = 2'b01`).
+6. **Phase-B Legendre Nonlinearity & Bootstrapping Calibration:**
+   - *Option A (Test-OTA Fixed-NL Re-Linearization):* Enable `test_ota_tierA_macro` (`AMON_1[7:6] = 2'b11`), run the 16-point Gauss-Legendre sweep (`V_drive,cm = 1.1875 V`), extract `legendre_lut_16knot.hex` and `legendre_stage0_coeffs.hex` via `fit_legendre_nl_lut.py`, burst-write them to `13'h1080–13'h10FF` and `slot 5'h18`, set `CAL_6 = 8'h27`, `CAL_9 = 8'h28`, `CAL_5 = 8'h51`, and pulse `CAL_0 = 8'h01` to re-linearize Stage-0 weights with `nl_corr_en = 1` (eliminating the `±0.25·V_refd` threshold jump). Poll `STEP_STATUS` (`13'h1047`) for `boot_done == 1`, then write `CAL_0 = 8'h00`.
+   - *Option B (Autonomous 2-Swing PWL Bootstrap):* Write `CAL_6 = 8'h87` (`max_iters=8, μ=7/8`), `CAL_9 = 8'h18` (`boot_conv_en=1, tol=8`), `CAL_5 = 8'h41`, and pulse `CAL_0 = 8'h01`. Poll `STEP_STATUS` (`13'h1047`) for `boot_done == 1` and verify `boot_converged == 1`.
 7. **LVDS-Free Waveform & FFT Verification:** Inject a coherent sinewave into `ADC_TEST_P/N` (CSA bypass), program `SNAP_STRIDE_LO/HI`, enable `STEP_CTRL[6] = 1`, pop 64+ samples from `SNAP_ADC_B0..B2` (`13'h1070–1072`) over SPI, confirm `bubble11 == 0` via `STAGE_COV_DATA` (`13'h107F`), and verify INL/SFDR before enabling the high-speed LVDS output lanes.
+8. **High-Speed LVDS Serializer Link Bring-Up:** Write `BACKEND_0 = 8'h15` (`ser_en=1, ddr_mode=1, test_pat_en=1, pat_sel=0`) to stream the `16'hABCD` training pattern at `520 MHz` DDR (`1.04 Gbps/ch`), lock FPGA deskew/word-alignment, optionally verify `8'h35` (`16'h1234`), then write `BACKEND_0 = 8'h05` to begin live calibrated data streaming.
+
+---
+
+## 12. Pre-Layout To-Do Checklist (Path to Layout)
+
+This chapter lists all remaining engineering tasks required to transition GigaSphere from pre-layout schematics and RTL to physical layout and tapeout readiness.
+
+### 12.1 Analog Schematic Closure & Missing Blocks
+
+- [ ] **Complete `SW_VCM` calibration switch wiring:** Manually integrate the added `VCM` sampling switches into the main schematic bodies of `adcpipe_stage_cal_1` through `adcpipe_stage_cal_8` (currently placed offset for manual routing).
+- [ ] **Finalize `1.04 GHz` PLL & clock-divider macro:** Complete transistor-level schematic (or select/integrate IP) for the `65 MHz → 1.04 GHz` PLL and implement the `÷2` (`520 MHz` DDR) / `÷8` (`65 MHz` word) divider and `pll_bypass` mux (`lvds_ser_clk_div`) in `3.3 V`/`1.8 V` CMOS.
+- [ ] **Integrate CSA front-end macro:** Connect the existing LBNL CSA and single-ended-to-differential driver into the channel top-level schematic, verify `V_cmi = 1.350 V` / `V_FS = 3.60 Vpp-diff` interface, and verify the CSA bypass mux (`ADC_TEST_P/N`).
+- [ ] **Verify level-shifter & I/O boundaries:** Confirm `3.3 V → 1.8 V` per-stage decision level shifters, shared `1.8 V → 3.3 V` calibration control level shifters (`ls_1p8_to_3p3`), and both `lvds_1p8` / `lvds_3p3` transceiver bias connections.
+- [ ] **Wire top-level test ring & process monitors:** Instantiate and connect `amux_ch_slice` ×16, `amux_global_top`, `imon_mux_top`, `dmon_io_dual_3p3`, `temp_sensor_77k_360k`, `ring_osc_3p3_procmon`, and `test_ota_tierA_macro` at full-chip top level.
+- [ ] **Schematic hygiene & `schCheck` signoff:** Verify every schematic passes `schCheck` with zero errors/warnings against `schematic_conventions.md` (4-terminal MOSFETs with explicit bulk ties, `iopin` rails with no globals, `noConn` on unused outputs, layouter matching notes, and DC branch-current annotations).
+
+### 12.2 Analog & Cryogenic Verification Signoff
+
+- [ ] **Full 18-stage transistor-level pipeline transient run:** Run multi-cycle transient simulation of `adcpipe_core_18stg` (Stages `0–17`) including calibration forcing (`X`, `Y`, `Z`, and `VCM` offset modes) to verify stage-to-stage sampling phase alignment and residue headroom.
+- [ ] **PVT & Monte Carlo corner closure:** Complete transistor-level corner sweeps (`TT`, `SS`, `FF`, `SF`, `FS`, `-40 °C` to `+85 °C`, `±5%` supply) plus local mismatch Monte Carlo on `Tier A–D` MDACs, comparators, dual references, and `lvds_1p8`/`3p3`.
+- [ ] **Cryogenic (`77 K`) reliability signoff:** Re-verify `cmos_ref_1p25v_top`, `adcpipe_core_18stg`, `lvds_1p8`/`3p3`, `ring_osc_3p3_procmon`, `temp_sensor_77k_360k`, and `test_ota_tierA_macro` convergence and margin at `77 K` (`-200 °C` / `-196 °C`), documenting any hot-carrier/SOA limits (`VDDA3P3 ≤ 3.4 V` steady).
+- [ ] **Reference buffer stability & external-decap signoff:** Verify `VREFP`, `VREFN`, `VCMO`, and `VCMI` settling (`< LSB/4` in `T_s/2` at `65 MS/s`) and phase margin with realistic bondwire inductance (`1–3 nH`), ESR, and `100 nF`/`1 µF` external capacitor models.
+- [ ] **Re-train `DEF_LUT_RHO / C3 / C5 / C7` on extracted OTA curves:** Run full corner/temp/bias Spectre sweeps of the final Stage-1 MDAC (including dynamic `65 MS/s` settling nonlinearity) and regenerate the default 16-knot PWL ML LUT constants in `regfile.sv`.
+- [ ] **Verify `PAD_VMON` & `PAD_IMON` stability:** Confirm `testbuf_rr_ab_3p3` stability across `0–200 pF` cable load and `0.775–2.575 V` swing, and confirm `PAD_IMON` replica accuracy and `vdump` behavior across PVT.
+
+### 12.3 Digital RTL, Synthesis & Timing Closure
+
+- [ ] **Pipeline `correction_logic.sv` for `180 nm` `65 MHz` (if needed):** Evaluate `clk1`/`clk2` half-cycle (`7.7 ns`) 24-bit carry-propagate path at SS `1.62 V / 85 °C`; if tight, retime stage decisions onto a single `clk` domain (`15.4 ns` full cycle) right after `decision_sync`.
+- [ ] **RTL lint & code freeze:** Run `sim/lint_verilator.sh` cleanly with zero critical warnings and verify `sim/run_regression.sh` (`21/21 PASS` in Xcelium and Verilator/Icarus if used locally).
+- [ ] **Logic synthesis & DFT insertion:** Synthesize `gigasphere_dig_top` (including `bootstrap_cal_ctrl`, `lvds_backend_top`, `nl_mode1_top` if included in tapeout build, and `spi_peripheral`) in TSMC `180 nm` `1.8 V` standard cells; confirm gate count, dynamic/leakage power, and scan-chain coverage.
+- [ ] **Static Timing Analysis (STA) & GLS:** Close setup/hold STA across SS `1.62 V / 85 °C` and FF `1.98 V / -40 °C` (including `spi_peripheral` CDC constraints and `ser16_ddr_sdr` `520 MHz` / `1.04 GHz` high-speed clock paths), then run SDF-annotated gate-level simulations of key tests (`gigasphere_top_tb`, `bootstrap_cal_tb`, `lvds_ser_clk_tb`).
+
+### 12.4 Mixed-Signal (AMS) Integration & Co-Simulation
+
+- [ ] **Build Verilog-AMS / connect-module wrappers:** Create accurate behavioral/AMS wrappers and `3.3 V ↔ 1.8 V` connect modules for `adcpipe_core_18stg`, `adcpipe_clkgen`, `vref_1p25v_dual_top`, `refgen_vref_vcmo_top`, and `lvds_1p8_tx`.
+- [ ] **Closed-loop AMS verification:** Simulate `gigasphere_dig_top` connected to the real transistor-level `adcpipe_core_18stg` (or hybrid Stage-1 transistor + Stages `2–17` RNM) executing SPI configuration, Phase-A calibration, `bootstrap_cal_ctrl` re-linearization, and `lvds_backend_top` serialization.
+- [ ] **Verify clock-domain skew & `ls_1p8_to_3p3` timing:** Confirm non-overlapping clock phase margins and control-signal setup/hold across `3.3 V` analog switches and `1.8 V` digital capture registers over PVT.
+
+### 12.5 Physical Layout Preparation & Floorplanning
+
+- [ ] **Freeze bare-die pad ring & ESD strategy:** Finalize the 144-pad ring coordinates (pitch, bondpad openings, corner pads, power/ground pad ratios), select `3.3 V`/`1.8 V` ESD clamp cells, and confirm `PAD_TOTA_*` / `PAD_VMON_*` low-leakage ESD options.
+- [ ] **Full-chip floorplan & isolation:** Define channel-slice abutment pitch (`×16`), separate quiet analog/CSA/ADC domains from `VDDD1P8` digital core and `520 MHz`/`1.04 GHz` LVDS drivers using deep N-well, double guard rings, and substrate keep-out channels.
+- [ ] **Power grid, IR-drop & star ground:** Size `VDDA3P3`, `VDDD3P3`, `VDDD1P8`, `VDD_IO_3P3/1P8`, `VSSA`, and `VSSD` trunks for `< 1%` IR drop and low electromigration at `85 °C` (note `77 K` reduces resistance but design for commercial worst case).
+- [ ] **Precision matching & critical routing constraints:** Apply common-centroid/interdigitated layouts with dummy fingers for `Tier A–D` capacitor arrays (`800/400/200/100/50 fF`), diff pairs, current mirrors, `adcpipe_threshold_gen` `3:1:1:3` ladder, and `temp_sensor_77k_360k` `1:8` ratios; Kelvin-sense `VREFP`/`VREFN`/`VCMO`/`VCMI` and shield `QIN[k]` and `PAD_TOTA_INP/N`.
+- [ ] **High-speed & clock routing:** Route matched differential `100 Ω` LVDS pairs (`DOUT[15:0]_{P,N}`, `DCLK_{P,N}`), balanced `1.04 GHz` / `520 MHz` / `65 MHz` clock tree with shielding, and matched `50 Ω` `PAD_DMON_0/1` traces.
+- [ ] **Physical verification flow readiness:** Confirm DRC, LVS, Antenna, Density, and PEX RC extraction decks are configured and clean on representative macros (`adcpipe_stage_cal_1`, `test_ota_tierA_macro`, `lvds_1p8_tx`).
+
+### 12.6 Test & Bring-Up Readiness
+
+- [ ] **Characterization PCB design:** Design cold/warm test carrier with `100 nF`/`1 µF` external reference decoupling, `100 Ω` LVDS terminations, `50 Ω` coax headers for `PAD_DMON`, and the cold passive feedback loop (`R_in = 10 kΩ`, `R_f = 20 kΩ`, `C_f = 220 pF` C0G) for `test_ota_tierA_macro`.
+- [ ] **FPGA DAQ receiver & deskew firmware:** Implement `16:1` DDR `520 MHz` (`1.04 Gbps/ch`) LVDS deserializers with IDELAY/BITSLIP locking onto `16'hABCD` / `16'h1234` training patterns (`BACKEND_0[4] = 1`).
+- [ ] **Automated silicon bring-up scripts:** Package Python scripts for SPI liveness (`CHIP_ID_REV = 8'h12`), `STEP_PAUSE` debug, `SNAP_STRIDE` FFT acquisition, `test_ota_tierA_macro` Gauss-Legendre extraction (`fit_legendre_nl_lut.py`), and `bootstrap_cal_ctrl` verification.
