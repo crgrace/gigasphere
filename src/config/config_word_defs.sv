@@ -6,13 +6,13 @@
 //==============================================================================
 
 localparam int BUFFER     = 0;
-localparam int SHA_0      = 1;
-localparam int SHA_1      = 2;
-localparam int SHA_2      = 3;
-localparam int SHA_3      = 4;
-localparam int SHA_4      = 5;
-localparam int SHA_5      = 6;
-localparam int SHA_6      = 7;
+localparam int AAF_0      = 1;  // Bessel-Thomson S2D MFB AAF control (was legacy SHA_0)
+localparam int AAF_1      = 2;  // Bessel-Thomson S2D MFB AAF gain & offset trim (was legacy SHA_1)
+localparam int SHA_2      = 3;  // Legacy spare (SHA-less ADC)
+localparam int SHA_3      = 4;  // Legacy spare (SHA-less ADC)
+localparam int SHA_4      = 5;  // Legacy spare (SHA-less ADC)
+localparam int SHA_5      = 6;  // Legacy spare (SHA-less ADC)
+localparam int SHA_6      = 7;  // Legacy spare (SHA-less ADC)
 localparam int ADC_0      = 8;
 localparam int ADC_1      = 9;
 localparam int REF_0      = 10;
