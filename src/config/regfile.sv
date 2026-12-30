@@ -192,7 +192,7 @@ module regfile #(
             cfg_defaults[idx] = 8'h00;
         end
         cfg_defaults[BUFFER]     = 8'hA3;
-        cfg_defaults[AAF_0]      = 8'h02; // Default AAF_BW = 3'b010 (10 MHz)
+        cfg_defaults[AAF_0]      = 8'h01; // Default AAF_BW = 2'b01 (20 MHz; 00=15, 01=20, 10=25, 11=30 MHz)
         cfg_defaults[AAF_1]      = 8'h00; // Default AAF_GAIN = 1x, offset trim = 0
         cfg_defaults[SHA_3]      = 8'h33;
         cfg_defaults[SHA_4]      = 8'h33;

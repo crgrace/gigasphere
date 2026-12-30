@@ -102,7 +102,7 @@ Each of the 16 channels comprises:
 flowchart LR
     subgraph CH["Per-Channel Slice (x16)"]
         QIN["QIN[k]"] --> CSA["CSA\n(Placeholder)"]
-        CSA --> AAF["3rd-Order Bessel\nS2D MFB AAF\n(POL_SEL, 5-25 MHz)"]
+        CSA --> AAF["3rd-Order Bessel\nS2D MFB AAF\n(POL_SEL, 15-30 MHz)"]
         AAF --> ADC["18-Stage Hybrid\nPipelined ADC\n(3.3 V Analog)"]
         ADC -->|"msb/lsb [0:17]\n(1.8 V)"| CAL["cal_unit\n(Sync + 24b Corr +\nNL Poly + Cal FSM)"]
         CAL -->|"cal/force ctrl\n(ls_1p8_to_3p3)"| ADC
@@ -148,7 +148,7 @@ In the final detector readout integration, each channel's sensor pad (`QIN[k]`) 
 
 - **Dual-Polarity DC Input (`POL_SEL`, `AAF_0[4]`):** Supports both **hole** (`POL_SEL = 0`, high DC baseline `V_base ≈ 2.575 V` / `VREFP`, negative-going pulse) and **electron** (`POL_SEL = 1`, low DC baseline `V_base ≈ 0.775 V` / `VREFN`, positive-going pulse) CSAs. Stage 1 performs the real pole ($\omega_{p1} = 1.3227\,\omega_c$) and baseline normalization so Stage 2 always outputs a positive-going differential pulse (`-1.80 V → +1.80 V`, `3.60 Vpp-diff`) centered at GigaSphere's **`VCMI = 1.350 V`** input common-mode.
 - **Stage-2 S2D MFB Complex Pole:** Implements the 2nd-order complex pole pair ($\omega_{p2} = 1.4476\,\omega_c$, $Q = 0.6910$) and S2D conversion with matched `R_iso = 50 Ω, C_3 = 20 pF` output isolation (`τ = 1.0 ns`) to absorb Stage-1 Tier-A MDAC sampling kickback.
-- **Programmable Corner Frequency (`AAF_BW[2:0]`, `AAF_0[2:0]`):** Switched MIM capacitor bank selects **`5, 8, 10 (default), 12, 16, 20, 25 MHz`** (plus `111` bypass), giving `-22.8 dB` at Nyquist (`32.5 MHz`) and `-35.9 dB` at `f_s − f_c = 55 MHz` in the default `10 MHz` mode. See `docs/gigasphere_bessel_aaf_spec.md` for exact component sizing, aliasing rejection, and verification plan.
+- **Programmable Corner Frequency (`AAF_BW[1:0]`, `AAF_0[1:0]`):** Switched MIM capacitor bank selects **`15, 20 (default), 25, 30 MHz`** (with separate `AAF_BYPASS` bit `AAF_0[5]`), giving `-8.3 dB` at Nyquist (`32.5 MHz`) and `-14.4 dB` at `f_s − f_c = 45 MHz` in the default `20 MHz` mode (or `-13.6 dB` / `-23.4 dB` at `15 MHz`). See `docs/gigasphere_bessel_aaf_spec.md` for exact component sizing, aliasing rejection, and verification plan.
 - **Front-End Bypass:** An input mux ahead of Stage 0 (`AAF_BYPASS`, `AAF_0[5]`) permits bypassing the CSA and AAF during bench characterization so an external differential waveform generator (or calibration DAC) can drive the pipelined ADC directly.
 
 ### 3.2 18-Stage Hybrid Pipelined ADC Architecture
@@ -490,7 +490,7 @@ GigaSphere provides two cryo-verified LVDS transceiver families biased from a si
 | Target Sampling Rate | `60 – 65` | MS/s | `T_s = 15.38 – 16.67 ns`; non-overlap `~650 ps` |
 | Differential Full-Scale Input (`V_FS`) | `3.60` (`±1.80`) | Vpp-diff | `VREFP = 2.575 V`, `VREFN = 0.775 V`, `VREFD = 1.800 V` |
 | Input / Output Common-Mode (`VCMI` / `VCMO`) | `1.350` / `1.675` | V | Critically damped on-chip decoupling (`1.51 kΩ + 200 pF`) |
-| AAF Filter (`3rd-Order Bessel S2D MFB`) | `5, 8, 10, 12, 16, 20, 25` | MHz | `-3 dB` prog. via `AAF_BW[2:0]`; `POL_SEL` hole/elec; `G=1.8 V/V`; `≤ 2.5 mW/ch` |
+| AAF Filter (`3rd-Order Bessel S2D MFB`) | `15, 20, 25, 30` | MHz | `-3 dB` prog. via `AAF_BW[1:0]`; `POL_SEL` hole/elec; `G=1.8 V/V`; `≤ 2.5 mW/ch` |
 | Stage-1 Sub-ADC Thresholds (`V_th±`) | `±0.450` (`4:1` SC) | V | Measured `+0.460..+0.508 / -0.416 V` across 5 PVT corners |
 | Calibration Threshold Diff (`V_thresh_diff`) | `0.423 – 0.436` | V | `5/5` PVT corners PASS (`12.5 mV` spread) |
 | Stage-1 MDAC Linearity (Mode Z, `0.35 V` amp) | `70.0 – 97.0` dBc / `11.3 – 15.2` b | SFDR / ENOB | `TT = 97.04 dBc / 15.21 b`; `SS_85C = 93.23 dBc / 13.38 b` |
@@ -632,7 +632,7 @@ Enable via `AMON_1[6] = 1` (`tota_en`) and select internal `77 K` CMOS CMFB via 
 | Reg (Dec / Hex) | Name | Bits | Default | Description |
 | :---: | :--- | :---: | :---: | :--- |
 | `0` / `13'h1000` | `BUFFER` | `[7:0]` | `8'hA3` | Input buffer bias and mode configuration. |
-| `1` / `13'h1001` | `AAF_0` | `[7:0]` | `8'h02` | `{[7] rsvd, [6] AAF_BIPOLAR, [5] AAF_BYPASS, [4] POL_SEL (0=hole,1=elec), [3] AAF_PD, [2:0] AAF_BW (5..25 MHz)}` (renamed from legacy `SHA_0`). |
+| `1` / `13'h1001` | `AAF_0` | `[7:0]` | `8'h01` | `{[7] rsvd, [6] AAF_BIPOLAR, [5] AAF_BYPASS, [4] POL_SEL (0=hole,1=elec), [3] AAF_PD, [2] rsvd, [1:0] AAF_BW (15/20/25/30 MHz)}` (renamed from legacy `SHA_0`). |
 | `2` / `13'h1002` | `AAF_1` | `[7:0]` | `8'h00` | `{[7:2] AAF_OFFSET_TRIM[5:0], [1:0] AAF_GAIN (00=1x, 01=2x, 10=4x, 11=8x)}` (renamed from legacy `SHA_1`). |
 | `3–7` / `13'h1003–1007` | `SHA_2..6` | `[7:0]` | `8'h00`/`8'h33` | Legacy reserved/spare registers (unused in SHA-less ADC). |
 | `8` / `13'h1008` | `ADC_0` | `[7:0]` | `8'h0B` | ADC core analog bias & mode configuration. |
@@ -773,7 +773,7 @@ This chapter lists all remaining engineering tasks required to transition GigaSp
 - [ ] **Complete `SW_VCM` calibration switch wiring:** Manually integrate the added `VCM` sampling switches into the main schematic bodies of `adcpipe_stage_cal_1` through `adcpipe_stage_cal_8` (currently placed offset for manual routing).
 - [ ] **Finalize `1.04 GHz` PLL & clock-divider macro:** Complete transistor-level schematic (or select/integrate IP) for the `65 MHz → 1.04 GHz` PLL and implement the `÷2` (`520 MHz` DDR) / `÷8` (`65 MHz` word) divider and `pll_bypass` mux (`lvds_ser_clk_div`) in `3.3 V`/`1.8 V` CMOS.
 - [ ] **Integrate CSA front-end macro:** Connect the existing LBNL CSA into the channel top-level schematic, verify `0.775 ↔ 2.575 V` (`POL_SEL` hole/electron) output swing, and verify the front-end bypass mux (`ADC_TEST_P/N`).
-- [ ] **Design & integrate 3rd-order Bessel S2D MFB anti-aliasing filter:** Build schematic adapted from HEPSTER (`docs/gigasphere_bessel_aaf_spec.md`): Stage-1 real pole + `POL_SEL` baseline normalization, Stage-2 S2D MFB complex pole (`Q = 0.691`, `V_cm = 1.350 V`), switched MIM bank for `AAF_BW[2:0]` (`5–25 MHz`), and `R_iso = 50 Ω / C_3 = 20 pF` output isolation.
+- [ ] **Design & integrate 3rd-order Bessel S2D MFB anti-aliasing filter:** Build schematic adapted from HEPSTER (`docs/gigasphere_bessel_aaf_spec.md`): Stage-1 real pole + `POL_SEL` baseline normalization, Stage-2 S2D MFB complex pole (`Q = 0.691`, `V_cm = 1.350 V`), switched MIM bank for `AAF_BW[1:0]` (`15–30 MHz`), and `R_iso = 50 Ω / C_3 = 20 pF` output isolation.
 - [ ] **Verify level-shifter & I/O boundaries:** Confirm `3.3 V → 1.8 V` per-stage decision level shifters, shared `1.8 V → 3.3 V` calibration control level shifters (`ls_1p8_to_3p3`), and both `lvds_1p8` / `lvds_3p3` transceiver bias connections.
 - [ ] **Wire top-level test ring & process monitors:** Instantiate and connect `amux_ch_slice` ×16, `amux_global_top`, `imon_mux_top`, `dmon_io_dual_3p3`, `temp_sensor_77k_360k`, `ring_osc_3p3_procmon`, and `test_ota_tierA_macro` at full-chip top level.
 - [ ] **Schematic hygiene & `schCheck` signoff:** Verify every schematic passes `schCheck` with zero errors/warnings against `schematic_conventions.md` (4-terminal MOSFETs with explicit bulk ties, `iopin` rails with no globals, `noConn` on unused outputs, layouter matching notes, and DC branch-current annotations).
