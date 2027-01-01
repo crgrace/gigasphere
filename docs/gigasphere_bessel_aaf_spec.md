@@ -18,7 +18,7 @@
 | **Signaling & S2D Partition** | **Stage 1:** Single-ended active real pole ($\omega_{p1}$) + dual-polarity baseline normalization (`POL_SEL`). **Stage 2:** Fully differential **Multiple-Feedback (MFB)** complex pole pair ($\omega_{p2}, Q = 0.6910$) performing **single-ended-to-differential (S2D) conversion** | Adapts HEPSTER's S2D MFB architecture directly to GigaSphere's `65 MS/s` differential ADC input while cancelling `HD2`, supply noise, and kickback |
 | **Dual-Polarity DC Input Support** | 1-bit SPI `POL_SEL` (`0` = hole / negative-going pulse from **high** DC baseline; `1` = electron / positive-going pulse from **low** DC baseline) | Matches HEPSTER's hole/electron readout: regardless of `POL_SEL`, the ADC always sees a consistent positive-going differential pulse |
 | **Programmable Corner Frequency** | 2-bit SPI `AAF_BW[1:0]` controlling switched MIM capacitor banks: **`15, 20 (default), 25, 30 MHz`** (with separate `AAF_BYPASS` bit `AAF_0[5]`) | Tunes aliasing rejection vs. pulse rise-time/group delay across detector topologies and clock rates (`f_s = 60–65 MS/s`) |
-| **Output Common-Mode & Range** | Output CM pinned to **`VCMI = 1.350 V`** (`±10 mV`, via CMFB in Stage 2); differential output swing `3.60 V_pp,diff` (`±1.80 V`) | Matches GigaSphere's Stage-1 Tier-A PMOS-input MDAC operating point (`VCMI = 1.350 V`, `VREFD = 1.800 V`) |
+| **Output Common-Mode & Range** | Output CM pinned to **`VCMO = 1.675 V`** (`±10 mV`, via CMFB in Stage 2; centered at mid-supply for maximum `0.775 ↔ 2.575 V` headroom); differential output swing `3.60 V_pp,diff` (`±1.80 V`) | Matches `adcpipe_mdac_ota_tierA` native operating point (`V_cm = 1.675 V`) and symmetric `VREFN = 0.775 V` / `VREFP = 2.575 V` headroom |
 | **Output Kickback Isolation** | Matched `R_iso = 50 Ω`, `C_3 = 20 pF` per differential leg (`τ = 1.0 ns`) | Absorbs Stage-1 Tier-A (`C_s = 800 fF`) sampling kickback cleanly within `T_s/2 = 7.7 ns` without disturbing the Bessel pole |
 | **Operating Temperature** | Commercial (`-40 °C` to `+85 °C`) and Cryogenic (`77 K`) | Consistent with GigaSphere core and dual-reference architecture |
 
@@ -32,8 +32,8 @@ For GigaSphere's `3.3 V` supply (`0.775 V` = `VREFN`, `2.575 V` = `VREFP`, `1.80
 
 | `POL_SEL` | Carrier / Detector Pulse | CSA DC Baseline `V_base` | CSA Active Swing (FS) | Stage-1 Normalization | Stage-2 `V_diff` (Base → Peak) | Output `V_cm` |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`0`** | Hole (negative-going) | High (`2.575 V`, `VREFP`) | `2.575 V → 0.775 V` | `V_norm = V_base,hole − V_csa` | `-1.80 V → +1.80 V` (`3.60 V_pp,diff`) | `1.350 V` |
-| **`1`** | Electron (positive-going) | Low (`0.775 V`, `VREFN`) | `0.775 V → 2.575 V` | `V_norm = V_csa − V_base,elec` | `-1.80 V → +1.80 V` (`3.60 V_pp,diff`) | `1.350 V` |
+| `0` | Hole (negative-going) | High (`2.575 V`, `VREFP`) | `2.575 V → 0.775 V` | `V_norm = V_base,hole − V_csa` | `-1.80 V → +1.80 V` (`3.60 V_pp,diff`) | `1.675 V` |
+| `1` | Electron (positive-going) | Low (`0.775 V`, `VREFN`) | `0.775 V → 2.575 V` | `V_norm = V_csa − V_base,elec` | `-1.80 V → +1.80 V` (`3.60 V_pp,diff`) | `1.675 V` |
 
 - **Polarity-adaptive Stage 1:** Analog switches route either `V_base,hole` (high DC) or `V_base,elec` (low DC) as the replica reference to Stage 1's summing/difference input so both carrier polarities produce the same positive-going normalized signal `V_norm` entering the Stage-2 S2D MFB filter.
 - **Unipolar-to-bipolar mapping:** Stage 2 applies a differential baseline offset `V_diff,base = -1.80 V` (centered around `VCMI = 1.350 V`) so unipolar CSA pulses occupy the full `[-1.80, +1.80] V` ADC input range (`+6 dB` SNR advantage over single-ended conversion). An optional `AAF_BIPOLAR` bit (`AAF_0[6]`) removes the baseline offset for symmetric bipolar AC/sinewave bench testing.
@@ -92,7 +92,7 @@ Choosing **$R_1 = 2.5\text{ k}\Omega$**, **$R_2 = R_3 = 4.5\text{ k}\Omega$** (g
 | Group-Delay Flatness (`f ≤ f_c`) | `< ±5%` | — | Preserves pulse symmetry for timing |
 | Differential DC Gain (`G_diff`) | `1.8` (`±0.2` dB) | V/V | Optional `2×`/`4×` in Stage 1 (`AAF_GAIN[1:0]`) |
 | Input Baseline Range (`V_base`) | `0.65 – 0.85` (elec) / `2.50 – 2.70` (hole) | V | Selected via `POL_SEL`; matched to `VREFN`/`VREFP` |
-| Output Common-Mode (`V_cm`) | `1.350 ± 0.010` | V | Stage-2 CMFB loop locks to `VCMI` |
+| Output Common-Mode (`V_cm`) | `1.675 ± 0.010` | V | Stage-2 CMFB loop locks to `VCMO` (mid-supply) |
 | Differential Output Swing | `3.60` (`±1.80`) | Vpp-diff | Matches GigaSphere ADC full-scale |
 | Linearity (`SFDR`, `f_in ≤ 0.5·f_c`, `3.2 Vpp`) | `≥ 75` | dBc | Target `≥ 80 dBc` at `TT 27 °C` |
 | Output-Referred Noise (`f_c = 20 MHz`) | `≤ 180` | µV RMS | Well below 14-bit / 12-ENOB ADC noise floor |
