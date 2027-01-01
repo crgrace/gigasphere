@@ -803,7 +803,7 @@ This chapter lists all remaining engineering tasks required to transition GigaSp
 
 ### 12.5 Physical Layout Preparation & Floorplanning
 
-- [ ] **Freeze bare-die pad ring & ESD strategy:** Finalize the 144-pad ring coordinates (pitch, bondpad openings, corner pads, power/ground pad ratios), select `3.3 V`/`1.8 V` ESD clamp cells, and confirm `PAD_TOTA_*` / `PAD_VMON_*` low-leakage ESD options.
+- [ ] **Freeze bare-die pad ring & ESD strategy:** Finalize the pad ring coordinates (updating the 144-pad draft to add **`16× RF_FB[k]`** external CSA feedback resistor pads and separated `ibias_bufp/n_20u` test-OTA buffer bias pins or an internal mirror), pitch, bondpad openings, corner pads, power/ground pad ratios, `3.3 V`/`1.8 V` ESD clamp cells, and low-leakage ESD options for `QIN[k]`, `RF_FB[k]`, `PAD_TOTA_*`, and `PAD_VMON_*`.
 - [ ] **Full-chip floorplan & isolation:** Define channel-slice abutment pitch (`×16`), separate quiet analog/CSA/ADC domains from `VDDD1P8` digital core and `520 MHz`/`1.04 GHz` LVDS drivers using deep N-well, double guard rings, and substrate keep-out channels.
 - [ ] **Power grid, IR-drop & star ground:** Size `VDDA3P3`, `VDDD3P3`, `VDDD1P8`, `VDD_IO_3P3/1P8`, `VSSA`, and `VSSD` trunks for `< 1%` IR drop and low electromigration at `85 °C` (note `77 K` reduces resistance but design for commercial worst case).
 - [ ] **Precision matching & critical routing constraints:** Apply common-centroid/interdigitated layouts with dummy fingers for `Tier A–D` capacitor arrays (`800/400/200/100/50 fF`), diff pairs, current mirrors, `adcpipe_threshold_gen` `3:1:1:3` ladder, and `temp_sensor_77k_360k` `1:8` ratios; Kelvin-sense `VREFP`/`VREFN`/`VCMO`/`VCMI` and shield `QIN[k]` and `PAD_TOTA_INP/N`.
@@ -812,6 +812,6 @@ This chapter lists all remaining engineering tasks required to transition GigaSp
 
 ### 12.6 Test & Bring-Up Readiness
 
-- [ ] **Characterization PCB design:** Design cold/warm test carrier with `100 nF`/`1 µF` external reference decoupling, `100 Ω` LVDS terminations, `50 Ω` coax headers for `PAD_DMON`, and the cold passive feedback loop (`R_in = 10 kΩ`, `R_f = 20 kΩ`, `C_f = 220 pF` C0G) for `test_ota_tierA_macro`.
+- [ ] **Characterization PCB design:** Design cold/warm test carrier with `100 nF`/`1 µF` external reference decoupling, `100 Ω` LVDS terminations, `50 Ω` coax headers for `PAD_DMON`, `16×` low-parasitic `0201`/`0402` external CSA feedback resistors (`RF_FB[k]`, `100 MΩ` nom., ground cut-out underneath), separated buffer bias feeds (`ibias_bufp_20u` / `ibias_bufn_20u`) for `test_ota_tierA_macro`, and the high-Z cold passive feedback loop (`R_in = 10 MΩ`, `R_f = 20 MΩ`, `C_f = 22 pF` C0G, `10 Hz` AC) for `test_ota_tierA_macro`.
 - [ ] **FPGA DAQ receiver & deskew firmware:** Implement `16:1` DDR `520 MHz` (`1.04 Gbps/ch`) LVDS deserializers with IDELAY/BITSLIP locking onto `16'hABCD` / `16'h1234` training patterns (`BACKEND_0[4] = 1`).
 - [ ] **Automated silicon bring-up scripts:** Package Python scripts for SPI liveness (`CHIP_ID_REV = 8'h12`), `STEP_PAUSE` debug, `SNAP_STRIDE` FFT acquisition, `test_ota_tierA_macro` Gauss-Legendre extraction (`fit_legendre_nl_lut.py`), and `bootstrap_cal_ctrl` verification.
