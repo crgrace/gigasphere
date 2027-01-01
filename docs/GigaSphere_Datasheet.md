@@ -320,52 +320,52 @@ When truncating the 24-bit calibrated internal word (`synced_adc_cal[23:0]`) to 
 
 ### 4.1 Draft Pad Ring Allocation
 
-The die is organized cleanly by noise domain to isolate sensitive analog charge inputs from high-speed digital switching:
-- **West Edge (Pads 1–36):** Analog Channel Inputs `QIN[0:7]` interleaved with `VSSA` guard pads, plus Analog Power (`VDDA3P3`) and External Reference Bypass (`VREF_1P25`, `VREFP_EXT`, `VREFN_EXT`, `VCMO_EXT`, `VCMI_EXT`).
-- **South Edge (Pads 37–72):** Analog Channel Inputs `QIN[8:15]` interleaved with `VSSA` guard pads, Master Bias (`RBIAS`), and the **5-Pad Isolated Tier-A Test OTA** (`PAD_TOTA_INP/N`, `PAD_TOTA_OUTP/N`, `PAD_TOTA_VCMFB`) + **3-Pad Analog Monitor** (`PAD_VMON_P/N`, `PAD_IMON`).
-- **East Edge (Pads 73–108):** High-Speed LVDS Data Outputs (`DOUT_P/N[0:7]`, `DCLK_P/N`) and `VDD_IO_3P3` / `VDD_IO_1P8` / `VSSD` I/O power pairs.
-- **North Edge (Pads 109–144):** High-Speed LVDS Data Outputs (`DOUT_P/N[8:15]`), Master Clock (`CLK_P/N`), Global Reset (`RST_N`), Mode-0 SPI Control (`SPI_CS_N`, `SPI_SCLK`, `SPI_POSI`, `SPI_PISO`), **2-Pad Dual-Mode Digital Monitor** (`PAD_DMON_0/1`), and Digital Core Power (`VDDD3P3`, `VDDD1P8`, `VSSD`).
+The die is organized cleanly by noise domain to isolate sensitive analog charge inputs from high-speed digital switching while keeping the total count at **exactly `144` pads** (standard `LQFP-144` / `QFN-144` or `144`-pad bare die, **`~3.8–4.0 mm` per side** at `92 µm` pitch):
+- **West Edge (Pads 1–36):** Analog Channel Inputs **`QIN<0:7>` paired immediately adjacent to `RF_FB<0:7>`** (minimum bondwire loop for external `0201`/`0402` `R_f`), grouped in pairs with `VSSA`/`VDDA3P3` guards, plus `ADC_TEST_P/N` and External Reference Bypass (`VREF_1P25`, `VREFP_EXT`, `VREFN_EXT`, `VCMO_EXT`, `VCMI_EXT`).
+- **South Edge (Pads 37–72):** Analog Channel Inputs **`QIN<8:15>` paired with `RF_FB<8:15>`**, Master Bias (`RBIAS`), the **3-Pad Analog Monitor** (`PAD_VMON_P/N`, `PAD_IMON`), and the **5-Pad Isolated Tier-A Test OTA** (`PAD_TOTA_INP/N`, `PAD_TOTA_OUTP/N`, `PAD_TOTA_VCMFB`; its separated `ibias_bufp/n_20u` feeds are generated internally from `ibias_top_3p3` to save 2 pads).
+- **East Edge (Pads 73–108):** High-Speed LVDS Data Outputs (`DOUT_P/N[0:7]`, `DCLK_P/N`) and `VDD_IO_3P3` / `VDD_IO_1P8` / `VDDD1P8` / `VDDD3P3` / `VSSD` power pairs.
+- **North Edge (Pads 109–144):** High-Speed LVDS Data Outputs (`DOUT_P/N[8:15]`), Master Clock (`CLK_P/N`), Global Reset (`RST_N`), Mode-0 SPI Control (`SPI_CS_N`, `SPI_SCLK`, `SPI_POSI`, `SPI_PISO`), **2-Pad Dual-Mode Digital Monitor** (`PAD_DMON_0/1`), and Digital Core Power (`VDDD3P3`, `VDDD1P8`, `VDD_IO_3P3/1P8`, `VSSD`).
 
-#### Table 2. GigaSphere Draft Pad Ring (144 Pads, Counter-Clockwise)
+#### Table 2. GigaSphere Updated Pad Ring (144 Pads, Counter-Clockwise, with `16× RF_FB<0:15>`)
 
 | West (1–36) | Pad Name | South (37–72) | Pad Name | East (73–108) | Pad Name | North (109–144) | Pad Name |
 | :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
 | 1 | `VDDA3P3` | 37 | `VSSA` | 73 | `VSSD` | 109 | `VSSD` |
 | 2 | `VSSA` | 38 | `QIN<8>` | 74 | `VDD_IO_1P8` | 110 | `VDDD1P8` |
-| 3 | `QIN<0>` | 39 | `VSSA` | 75 | `DOUT0_P` | 111 | `DOUT8_P` |
-| 4 | `VSSA` | 40 | `QIN<9>` | 76 | `DOUT0_N` | 112 | `DOUT8_N` |
-| 5 | `QIN<1>` | 41 | `VSSA` | 77 | `DOUT1_P` | 113 | `DOUT9_P` |
-| 6 | `VSSA` | 42 | `QIN<10>` | 78 | `DOUT1_N` | 114 | `DOUT9_N` |
-| 7 | `QIN<2>` | 43 | `VSSA` | 79 | `VSSD` | 115 | `DOUT10_P` |
-| 8 | `VSSA` | 44 | `QIN<11>` | 80 | `DOUT2_P` | 116 | `DOUT10_N` |
-| 9 | `QIN<3>` | 45 | `VSSA` | 81 | `DOUT2_N` | 117 | `VSSD` |
-| 10 | `VSSA` | 46 | `QIN<12>` | 82 | `DOUT3_P` | 118 | `DOUT11_P` |
-| 11 | `VDDA3P3` | 47 | `VSSA` | 83 | `DOUT3_N` | 119 | `DOUT11_N` |
-| 12 | `VSSA` | 48 | `QIN<13>` | 84 | `VDD_IO_1P8` | 120 | `DOUT12_P` |
-| 13 | `QIN<4>` | 49 | `VSSA` | 85 | `VSSD` | 121 | `DOUT12_N` |
-| 14 | `VSSA` | 50 | `QIN<14>` | 86 | `DCLK_P` | 122 | `VDD_IO_1P8` |
-| 15 | `QIN<5>` | 51 | `VSSA` | 87 | `DCLK_N` | 123 | `DOUT13_P` |
-| 16 | `VSSA` | 52 | `QIN<15>` | 88 | `VSSD` | 124 | `DOUT13_N` |
-| 17 | `QIN<6>` | 53 | `VSSA` | 89 | `DOUT4_P` | 125 | `DOUT14_P` |
-| 18 | `VSSA` | 54 | `VDDA3P3` | 90 | `DOUT4_N` | 126 | `DOUT14_N` |
-| 19 | `QIN<7>` | 55 | `RBIAS` | 91 | `DOUT5_P` | 127 | `DOUT15_P` |
-| 20 | `VSSA` | 56 | `VSSA` | 92 | `DOUT5_N` | 128 | `DOUT15_N` |
-| 21 | `ADC_TEST_P` | 57 | `PAD_VMON_P` | 93 | `VDD_IO_3P3` | 129 | `VSSD` |
-| 22 | `ADC_TEST_N` | 58 | `PAD_VMON_N` | 94 | `VSSD` | 130 | `CLK_P` |
-| 23 | `VSSA` | 59 | `VSSA` | 95 | `DOUT6_P` | 131 | `CLK_N` |
-| 24 | `VREF_1P25` | 60 | `PAD_IMON` | 96 | `DOUT6_N` | 132 | `VDDD3P3` |
+| 3 | `QIN<0>` | 39 | `RF_FB<8>` | 75 | `DOUT0_P` | 111 | `DOUT8_P` |
+| 4 | `RF_FB<0>` | 40 | `QIN<9>` | 76 | `DOUT0_N` | 112 | `DOUT8_N` |
+| 5 | `QIN<1>` | 41 | `RF_FB<9>` | 77 | `DOUT1_P` | 113 | `DOUT9_P` |
+| 6 | `RF_FB<1>` | 42 | `VSSA` | 78 | `DOUT1_N` | 114 | `DOUT9_N` |
+| 7 | `VSSA` | 43 | `QIN<10>` | 79 | `VSSD` | 115 | `DOUT10_P` |
+| 8 | `QIN<2>` | 44 | `RF_FB<10>` | 80 | `DOUT2_P` | 116 | `DOUT10_N` |
+| 9 | `RF_FB<2>` | 45 | `QIN<11>` | 81 | `DOUT2_N` | 117 | `VSSD` |
+| 10 | `QIN<3>` | 46 | `RF_FB<11>` | 82 | `DOUT3_P` | 118 | `DOUT11_P` |
+| 11 | `RF_FB<3>` | 47 | `VSSA` | 83 | `DOUT3_N` | 119 | `DOUT11_N` |
+| 12 | `VDDA3P3` | 48 | `QIN<12>` | 84 | `VDD_IO_1P8` | 120 | `DOUT12_P` |
+| 13 | `QIN<4>` | 49 | `RF_FB<12>` | 85 | `VSSD` | 121 | `DOUT12_N` |
+| 14 | `RF_FB<4>` | 50 | `QIN<13>` | 86 | `DCLK_P` | 122 | `VDD_IO_1P8` |
+| 15 | `QIN<5>` | 51 | `RF_FB<13>` | 87 | `DCLK_N` | 123 | `DOUT13_P` |
+| 16 | `RF_FB<5>` | 52 | `VDDA3P3` | 88 | `VSSD` | 124 | `DOUT13_N` |
+| 17 | `VSSA` | 53 | `QIN<14>` | 89 | `DOUT4_P` | 125 | `DOUT14_P` |
+| 18 | `QIN<6>` | 54 | `RF_FB<14>` | 90 | `DOUT4_N` | 126 | `DOUT14_N` |
+| 19 | `RF_FB<6>` | 55 | `QIN<15>` | 91 | `DOUT5_P` | 127 | `DOUT15_P` |
+| 20 | `QIN<7>` | 56 | `RF_FB<15>` | 92 | `DOUT5_N` | 128 | `DOUT15_N` |
+| 21 | `RF_FB<7>` | 57 | `VSSA` | 93 | `VDD_IO_3P3` | 129 | `VSSD` |
+| 22 | `VSSA` | 58 | `RBIAS` | 94 | `VSSD` | 130 | `CLK_P` |
+| 23 | `ADC_TEST_P` | 59 | `PAD_VMON_P` | 95 | `DOUT6_P` | 131 | `CLK_N` |
+| 24 | `ADC_TEST_N` | 60 | `PAD_VMON_N` | 96 | `DOUT6_N` | 132 | `VDDD3P3` |
 | 25 | `VSSA` | 61 | `VSSA` | 97 | `DOUT7_P` | 133 | `VSSD` |
-| 26 | `VREFP_EXT` | 62 | `VDDA3P3` | 98 | `DOUT7_N` | 134 | `RST_N` |
-| 27 | `VREFN_EXT` | 63 | `PAD_TOTA_INP` | 99 | `VDDD1P8` | 135 | `SPI_CS_N` |
-| 28 | `VSSA` | 64 | `PAD_TOTA_INN` | 100 | `VSSD` | 136 | `SPI_SCLK` |
-| 29 | `VCMO_EXT` | 65 | `VSSA` | 101 | `VDDD1P8` | 137 | `SPI_POSI` |
-| 30 | `VCMI_EXT` | 66 | `PAD_TOTA_VCMFB` | 102 | `VSSD` | 138 | `SPI_PISO` |
-| 31 | `VSSA` | 67 | `VSSA` | 103 | `VDDD3P3` | 139 | `VSSD` |
-| 32 | `VDDA3P3` | 68 | `PAD_TOTA_OUTP` | 104 | `VSSD` | 140 | `VDD_IO_3P3` |
+| 26 | `VREF_1P25` | 62 | `PAD_IMON` | 98 | `DOUT7_N` | 134 | `RST_N` |
+| 27 | `VREFP_EXT` | 63 | `VDDA3P3` | 99 | `VDDD1P8` | 135 | `SPI_CS_N` |
+| 28 | `VREFN_EXT` | 64 | `PAD_TOTA_INP` | 100 | `VSSD` | 136 | `SPI_SCLK` |
+| 29 | `VSSA` | 65 | `PAD_TOTA_INN` | 101 | `VDDD1P8` | 137 | `SPI_POSI` |
+| 30 | `VCMO_EXT` | 66 | `VSSA` | 102 | `VSSD` | 138 | `SPI_PISO` |
+| 31 | `VCMI_EXT` | 67 | `PAD_TOTA_VCMFB` | 103 | `VDDD3P3` | 139 | `VSSD` |
+| 32 | `VSSA` | 68 | `PAD_TOTA_OUTP` | 104 | `VSSD` | 140 | `VDD_IO_3P3` |
 | 33 | `VDDA3P3` | 69 | `PAD_TOTA_OUTN` | 105 | `VDDD1P8` | 141 | `PAD_DMON_0` |
-| 34 | `VSSA` | 70 | `VSSA` | 106 | `VSSD` | 142 | `PAD_DMON_1` |
-| 35 | `VDDA3P3` | 71 | `VDDA3P3` | 107 | `VDDD3P3` | 143 | `VDDD1P8` |
-| 36 | `VSSA` | 72 | `VSSA` | 108 | `VSSD` | 144 | `VSSD` |
+| 34 | `VDDA3P3` | 70 | `VSSA` | 106 | `VSSD` | 142 | `PAD_DMON_1` |
+| 35 | `VSSA` | 71 | `VDDA3P3` | 107 | `VDDD3P3` | 143 | `VDDD1P8` |
+| 36 | `VDDA3P3` | 72 | `VSSA` | 108 | `VSSD` | 144 | `VSSD` |
 
 ### 4.2 Pad Functional Descriptions and Bypassing
 
@@ -373,15 +373,16 @@ The die is organized cleanly by noise domain to isolate sensitive analog charge 
 
 | Pad Name | Dir | Type | Description | Count | Recommended External Bypass / Termination |
 | :--- | :---: | :---: | :--- | :---: | :--- |
-| `QIN[15:0]` | IN | Analog | Sensor charge inputs to per-channel CSA front-end (interleaved with `VSSA` shields). | 16 | Guard-ringed to `VSSA` on PCB |
-| `ADC_TEST_{P,N}` | IN | Analog | Differential test input to ADC when CSA bypass mux is enabled. | 2 | AC/DC coupled `V_cm = 1.350 V` |
-| `VDDA3P3` | INOUT | Power | `3.3 V` nominal analog supply (ADC OTAs, references, biasing, test OTA). | 8 | `0.1 µF` C0G \|\| `10 µF` to `VSSA` |
-| `VSSA` | INOUT | Ground | Quiet analog ground and channel input shielding. | 32 | Low-inductance star/plane return |
+| `QIN[15:0]` | IN | Analog | Sensor charge inputs to per-channel `csa_lna_3p3` front-end. | 16 | Guard-ringed to `VSSA`; adjacent to `RF_FB[k]` |
+| `RF_FB[15:0]` | INOUT | Analog | Dedicated external SMD feedback resistor pad paired with each `QIN[k]`. | 16 | `0201`/`0402` `100 MΩ` (`τ_f=15 µs`), GND cut-out under body |
+| `ADC_TEST_{P,N}` | IN | Analog | Differential test input to ADC when CSA/AAF bypass mux is enabled. | 2 | AC/DC coupled `V_cm = 1.675 V` |
+| `VDDA3P3` | INOUT | Power | `3.3 V` nominal analog supply (CSAs, AAFs, ADC OTAs, references, test OTA). | 8 | `0.1 µF` C0G \|\| `10 µF` to `VSSA` |
+| `VSSA` | INOUT | Ground | Quiet analog ground and channel input shielding (`2:1` ratio vs `VDDA3P3`). | 16 | Low-inductance star/plane return |
 | `VDDD3P3` | INOUT | Power | `3.3 V` analog-domain clockgen (`adcpipe_clkgen`) & `3.3 V` MDAC switch logic supply. | 3 | `0.1 µF` \|\| `1 µF` to `VSSD` |
 | `VDDD1P8` | INOUT | Power | `1.8 V` synthesized digital core supply (`gigasphere_dig_top`, SPI, calibration). | 5 | `0.1 µF` \|\| `1 µF` to `VSSD` |
 | `VDD_IO_3P3` | INOUT | Power | `3.3 V` I/O supply for `3.3 V` LVDS / `PAD_DMON_0/1` CMOS drivers. | 2 | `0.1 µF` to `VSSD` |
 | `VDD_IO_1P8` | INOUT | Power | `1.8 V` I/O supply for `1.8 V` LVDS-like data outputs and SPI pins. | 3 | `0.1 µF` to `VSSD` |
-| `VSSD` | INOUT | Ground | Digital core and I/O ground return. | 17 | Tied to `VSSA` at single PCB star point |
+| `VSSD` | INOUT | Ground | Digital core and I/O ground return. | 16 | Tied to `VSSA` at single PCB star point |
 | `VREF_1P25` | INOUT | Analog | Dual BJT/CMOS `1.25 V` reference output; Hi-Z external overdrive when both cores PD. | 1 | `100 nF` C0G to `VSSA` |
 | `VREFP_EXT` | INOUT | Analog | `2.575 V` positive ADC reference output (`refgen_opt3_extcap_ldo`). | 1 | `100 nF` to `VSSA` + `1 µF` diff to `VREFN_EXT` |
 | `VREFN_EXT` | INOUT | Analog | `0.775 V` negative ADC reference output (`refgen_opt3_extcap_ldo`). | 1 | `100 nF` to `VSSA` + `1 µF` diff to `VREFP_EXT` |
@@ -399,7 +400,7 @@ The die is organized cleanly by noise domain to isolate sensitive analog charge 
 | `PAD_VMON_{P,N}` | INOUT | Analog | Differential analog voltage monitor (`2×` RR Class-AB buffers + `P↔N` chop + Raw Kelvin). | 2 | `> 1 MΩ` DMM/scope; stable to `> 150 pF` |
 | `PAD_IMON` | INOUT | Analog | Current-steering replica bias monitor (`20 kΩ` selectable on-chip I-to-V load). | 1 | External TIA or `10–20 kΩ` to `VSSA` |
 | `PAD_DMON_{0,1}` | OUT | Digital | Dual-mode digital monitor (`2× 50 Ω` `3.3 V` CMOS OR `1× 3.3 V` cryo LVDS pair). | 2 | `50 Ω` coax or `100 Ω` diff in LVDS mode |
-| `PAD_TOTA_IN{P,N}` | IN | Analog | Isolated Stage-1 Tier-A Test OTA differential inputs (`vip`/`vin`, `1.350 V` CM). | 2 | Cold PCB `R_in=10 kΩ`, `R_f=20 kΩ`, `C_f=220 pF` |
+| `PAD_TOTA_IN{P,N}` | IN | Analog | Isolated Stage-1 Tier-A Test OTA differential inputs (`vip`/`vin`, `1.350 V` CM). | 2 | Cold PCB `R_in=10 MΩ`, `R_f=20 MΩ`, `C_f=22 pF` C0G (`10 Hz` AC) |
 | `PAD_TOTA_OUT{P,N}` | OUT | Analog | Isolated Tier-A Test OTA buffered outputs (`vop`/`von`, `1.675 V` CM). | 2 | Connects to `R_f/C_f` and warm INA |
 | `PAD_TOTA_VCMFB` | IN | Analog | External CMFB control input to Test OTA (`2 kΩ + 20 pF` on-chip filter; bypassable via on-chip `77 K` CMOS CMFB). | 1 | Warm CMFB integrator or tie `1.675 V` when `int_cmfb_en=1` |
 
